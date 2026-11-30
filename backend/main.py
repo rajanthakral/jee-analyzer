@@ -3,7 +3,7 @@ import json
 import asyncio
 import uuid
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, UploadFile, File, Form, Body
+from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, UploadFile, File, Form, Body, Header
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,27 @@ app.mount("/uploads", StaticFiles(directory=str(Path(__file__).parent / "uploads
 @app.on_event("startup")
 def startup_event():
     init_db()
+
+# Helper to resolve current student ID from header or query param
+def resolve_student_id(x_student_id: Optional[str] = None, student_id: Optional[str] = None) -> str:
+    sid = x_student_id or student_id or "CON668"
+    return sid.strip()
+
+# Student Profiles & Auth models
+class StudentLogin(BaseModel):
+    student_id: str
+    pin: str
+
+class StudentCreate(BaseModel):
+    name: str
+    institute: Optional[str] = "Concept Suratgarh"
+    class_id: Optional[str] = "6458707881"
+    pin: str
+
+class StudentPinUpdate(BaseModel):
+    student_id: str
+    old_pin: str
+    new_pin: str
 
 # Pydantic models
 class QuestionUpdate(BaseModel):
@@ -94,8 +115,106 @@ class StudyManualLogRequest(BaseModel):
 class StudyGoalRequest(BaseModel):
     goal_hours: float
 
+# --- Student Profiles & PIN Security Endpoints ---
+@app.get("/api/students")
+def list_students():
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, name, institute, class_id, is_primary, created_at FROM students ORDER BY is_primary DESC, name ASC")
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+@app.post("/api/students/verify-pin")
+def verify_pin(req: StudentLogin):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, name, institute, class_id, pin, is_primary FROM students WHERE id = ?", (req.student_id.strip(),))
+    student = c.fetchone()
+    conn.close()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student profile not found")
+    if str(student["pin"]).strip() != str(req.pin).strip():
+        raise HTTPException(status_code=401, detail="Incorrect PIN")
+    return {
+        "success": True,
+        "student": {
+            "id": student["id"],
+            "name": student["name"],
+            "institute": student["institute"],
+            "class_id": student["class_id"],
+            "is_primary": bool(student["is_primary"])
+        }
+    }
+
+@app.post("/api/students/create")
+def create_student(req: StudentCreate):
+    name = req.name.strip()
+    pin = req.pin.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+    if len(pin) < 4:
+        raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
+    
+    student_id = f"STU_{uuid.uuid4().hex[:4].upper()}"
+    now_str = datetime.now().isoformat()
+    
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("""
+    INSERT INTO students (id, name, institute, class_id, pin, is_primary, created_at)
+    VALUES (?, ?, ?, ?, ?, 0, ?)
+    """, (student_id, name, req.institute.strip() if req.institute else "Concept Suratgarh", req.class_id.strip() if req.class_id else "6458707881", pin, now_str))
+    
+    # Seed initial starter todos for this friend
+    initial_friend_todos = [
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Revise Rotational Motion: Moment of Inertia formulas", 0, "High", "Theory", now_str, None),
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Solve 15 PYQs on Mechanics & Work Power Energy", 0, "Medium", "Practice", now_str, None),
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Periodic Table trends & Chemical Bonding revision", 0, "High", "Revision", now_str, None),
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Practice GOC stability order problems", 0, "Medium", "Practice", now_str, None),
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Vector 3D: Shortest distance between skew lines", 0, "High", "Theory", now_str, None),
+        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Definite Integrals: Kings property practice", 0, "Medium", "Practice", now_str, None),
+    ]
+    c.executemany("""
+    INSERT INTO todos (id, student_id, subject, text, completed, priority, category, created_at, completed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, initial_friend_todos)
+    
+    conn.commit()
+    c.execute("SELECT id, name, institute, class_id, is_primary, created_at FROM students WHERE id = ?", (student_id,))
+    new_student = dict(c.fetchone())
+    conn.close()
+    return new_student
+
+@app.put("/api/students/pin")
+def update_student_pin(req: StudentPinUpdate):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT pin FROM students WHERE id = ?", (req.student_id.strip(),))
+    student = c.fetchone()
+    if not student:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+    if str(student["pin"]).strip() != str(req.old_pin).strip():
+        conn.close()
+        raise HTTPException(status_code=401, detail="Incorrect current PIN")
+    if len(str(req.new_pin).strip()) < 4:
+        conn.close()
+        raise HTTPException(status_code=400, detail="New PIN must be at least 4 digits")
+    
+    c.execute("UPDATE students SET pin = ? WHERE id = ?", (str(req.new_pin).strip(), req.student_id.strip()))
+    conn.commit()
+    conn.close()
+    return {"success": True, "message": "PIN updated successfully"}
+
 @app.get("/api/schedule")
-def get_schedule(phase: Optional[str] = None, search: Optional[str] = None):
+def get_schedule(
+    phase: Optional[str] = None,
+    search: Optional[str] = None,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
     
@@ -103,8 +222,8 @@ def get_schedule(phase: Optional[str] = None, search: Optional[str] = None):
     today_str = datetime.now().strftime("%Y-%m-%d")
     tomorrow_str = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
     
-    # Get completed tests and marks from tests table
-    c.execute("SELECT id, marks_obtained, status FROM tests")
+    # Get completed tests and marks from tests table FOR THIS SPECIFIC STUDENT
+    c.execute("SELECT id, marks_obtained, status FROM tests WHERE student_id = ?", (sid,))
     completed_map = {r[0]: (r[1], r[2]) for r in c.fetchall()}
     
     query = "SELECT * FROM schedule WHERE 1=1"
@@ -144,7 +263,11 @@ def get_schedule(phase: Optional[str] = None, search: Optional[str] = None):
     return rows
 
 @app.get("/api/stats")
-def get_stats():
+def get_stats(
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
     
@@ -162,42 +285,42 @@ def get_stats():
         SUM(wrong_count) as total_wrongs,
         SUM(correct_count) as total_corrects
     FROM tests
-    WHERE status = 'Completed'
-    """)
-    row = dict(c.fetchone())
+    WHERE student_id = ? AND status = 'Completed'
+    """, (sid,))
+    row = dict(c.fetchone() or {})
     
-    # Total tests overall (including unattempted DTS-06)
-    c.execute("SELECT COUNT(*) FROM tests")
+    # Total tests overall for this student
+    c.execute("SELECT COUNT(*) FROM tests WHERE student_id = ?", (sid,))
     total_tests_overall = c.fetchone()[0]
     
-    # Unattempted tests count
-    c.execute("SELECT COUNT(*) FROM tests WHERE status = 'Unattempted'")
+    # Unattempted tests count for this student
+    c.execute("SELECT COUNT(*) FROM tests WHERE student_id = ? AND status = 'Unattempted'", (sid,))
     unattempted_tests_count = c.fetchone()[0]
     
-    # Most recent completed test benchmark
-    c.execute("SELECT * FROM tests WHERE id = 'dts-05' LIMIT 1")
+    # Most recent completed test benchmark for this student
+    c.execute("SELECT * FROM tests WHERE student_id = ? AND status = 'Completed' ORDER BY date DESC, id DESC LIMIT 1", (sid,))
     recent_test_row = c.fetchone()
     recent_test = dict(recent_test_row) if recent_test_row else {}
     
     # Item counts by item_type for questions
-    c.execute("SELECT item_type, COUNT(*) as count FROM questions GROUP BY item_type")
+    c.execute("SELECT item_type, COUNT(*) as count FROM questions WHERE student_id = ? GROUP BY item_type", (sid,))
     type_counts = {r["item_type"]: r["count"] for r in c.fetchall()}
     
     conn.close()
     
     return {
         "total_tests": total_tests_overall,
-        "total_attempted_tests": row["total_tests_attempted"] or 0,
+        "total_attempted_tests": row.get("total_tests_attempted") or 0,
         "unattempted_tests_count": unattempted_tests_count,
-        "avg_marks": round(row["avg_marks"] or 0, 1),
-        "max_marks_obtained": round(row["max_marks_obtained"] or 0, 1),
-        "min_marks_obtained": round(row["min_marks_obtained"] or 0, 1),
-        "avg_physics": round(row["avg_physics"] or 0, 1),
-        "avg_chemistry": round(row["avg_chemistry"] or 0, 1),
-        "avg_maths": round(row["avg_maths"] or 0, 1),
-        "avg_accuracy": round(row["avg_accuracy"] or 0, 1),
-        "total_wrongs": row["total_wrongs"] or 0,
-        "total_corrects": row["total_corrects"] or 0,
+        "avg_marks": round(row.get("avg_marks") or 0, 1),
+        "max_marks_obtained": round(row.get("max_marks_obtained") or 0, 1),
+        "min_marks_obtained": round(row.get("min_marks_obtained") or 0, 1),
+        "avg_physics": round(row.get("avg_physics") or 0, 1),
+        "avg_chemistry": round(row.get("avg_chemistry") or 0, 1),
+        "avg_maths": round(row.get("avg_maths") or 0, 1),
+        "avg_accuracy": round(row.get("avg_accuracy") or 0, 1),
+        "total_wrongs": row.get("total_wrongs") or 0,
+        "total_corrects": row.get("total_corrects") or 0,
         "total_wrong_questions": type_counts.get("wrong", 0),
         "total_unattempted_questions": type_counts.get("unattempted", 0),
         "total_correct_questions": type_counts.get("correct", 0),
@@ -205,10 +328,14 @@ def get_stats():
     }
 
 @app.get("/api/tests")
-def get_tests():
+def get_tests(
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM tests ORDER BY date DESC, id DESC")
+    c.execute("SELECT * FROM tests WHERE student_id = ? ORDER BY date DESC, id DESC", (sid,))
     rows = [dict(r) for r in c.fetchall()]
     conn.close()
     return rows
@@ -219,13 +346,16 @@ def get_questions(
     status: Optional[str] = None,
     item_type: Optional[str] = None,
     test_id: Optional[str] = None,
-    search: Optional[str] = None
+    search: Optional[str] = None,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
 ):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
     
-    query = "SELECT * FROM questions WHERE 1=1"
-    params = []
+    query = "SELECT * FROM questions WHERE student_id = ?"
+    params = [sid]
     
     if item_type and item_type.lower() != "all":
         query += " AND LOWER(item_type) = LOWER(?)"
@@ -264,19 +394,21 @@ def get_questions(
     return rows
 
 @app.post("/api/ingest")
-def ingest_real_data(payload: IngestPayload):
+def ingest_real_data(
+    payload: IngestPayload,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
     """
     Ingests 100% accurate test marks and questions directly from Teachmint extraction.
     """
+    sid = payload.student_id or x_student_id or "CON668"
     conn = get_connection()
     c = conn.cursor()
     
     if payload.student_name:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('student_name', ?)", (payload.student_name.strip(),))
-    if payload.student_id:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('student_id', ?)", (payload.student_id.strip(),))
+        c.execute("UPDATE students SET name = ? WHERE id = ?", (payload.student_name.strip(), sid))
     
-    # Update or insert tests
+    # Update or insert tests for this student
     for t in payload.tests:
         tid = t.get("id") or t.get("test_id") or ""
         ttitle = t.get("title") or t.get("test") or tid
@@ -292,12 +424,12 @@ def ingest_real_data(payload: IngestPayload):
 
         c.execute("""
         INSERT OR REPLACE INTO tests (
-            id, title, date, max_marks, marks_obtained, topper_marks, your_time, topper_time,
+            id, student_id, title, date, max_marks, marks_obtained, topper_marks, your_time, topper_time,
             physics_marks, chemistry_marks, maths_marks, total_questions, correct_count,
             wrong_count, unattempted_count, accuracy, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            tid, ttitle, t.get("date", ""), test_max_marks,
+            tid, sid, ttitle, t.get("date", ""), test_max_marks,
             marks_obtained, t.get("topper_marks", 240 if is_rpt else 154),
             t.get("your_time", "02:30:00" if is_rpt else "01:29:49"),
             t.get("topper_time", "02:15:00" if is_rpt else "01:23:01"),
@@ -305,24 +437,19 @@ def ingest_real_data(payload: IngestPayload):
             test_total_q, t.get("correct_count", 0), t.get("wrong_count", 0),
             t.get("unattempted_count", 0), t.get("accuracy", 0), status
         ))
-
-        # Also keep schedule table status in sync
-        sched_status = "completed" if (status == "Completed" or (marks_obtained or 0) > 0) else status.lower()
-        c.execute("""
-        UPDATE schedule SET status = ? WHERE id = ?
-        """, (sched_status, tid))
         
-    # Insert or update questions
+    # Insert or update questions for this student
     for q in payload.questions:
         options_str = json.dumps(q.get("options", [])) if isinstance(q.get("options"), list) else q.get("options_json", "[]")
+        qid = q.get("id") or f"q_{sid}_{q.get('test_id')}_{q.get('question_number')}"
         c.execute("""
         INSERT OR REPLACE INTO questions (
-            id, test_id, test_title, item_type, subject, section, question_number,
+            id, student_id, test_id, test_title, item_type, subject, section, question_number,
             question_text, options_json, given_answer, correct_answer, explanation,
             chapter, mistake_reason, difficulty, time_spent, diagram_svg, screenshot_url, status, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            q["id"], q["test_id"], q.get("test_title", ""), q.get("item_type", "wrong"),
+            qid, sid, q["test_id"], q.get("test_title", ""), q.get("item_type", "wrong"),
             q.get("subject", "Physics"), q.get("section", "Section 1"), q["question_number"],
             q.get("question_text", ""), options_str, q.get("given_answer", ""),
             q.get("correct_answer", ""), q.get("explanation", ""), q.get("chapter", ""),
@@ -413,13 +540,18 @@ def get_sync_status():
 # --- Todos API Endpoints (Subject-wise To-Do Tracker) ---
 
 @app.get("/api/todos")
-def get_todos(subject: Optional[str] = None):
+def get_todos(
+    subject: Optional[str] = None,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
-    query = "SELECT * FROM todos"
-    params = []
+    query = "SELECT * FROM todos WHERE student_id = ?"
+    params = [sid]
     if subject:
-        query += " WHERE LOWER(subject) = LOWER(?)"
+        query += " AND LOWER(subject) = LOWER(?)"
         params.append(subject)
     query += " ORDER BY completed ASC, created_at DESC"
     c.execute(query, params)
@@ -428,7 +560,11 @@ def get_todos(subject: Optional[str] = None):
     return rows
 
 @app.post("/api/todos")
-def create_todo(todo: TodoCreate):
+def create_todo(
+    todo: TodoCreate,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = x_student_id or "CON668"
     conn = get_connection()
     c = conn.cursor()
     todo_id = f"todo_{uuid.uuid4().hex[:10]}"
@@ -444,9 +580,9 @@ def create_todo(todo: TodoCreate):
         sub = "Mathematics"
 
     c.execute("""
-    INSERT INTO todos (id, subject, text, completed, priority, category, created_at, completed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (todo_id, sub, todo.text.strip(), 0, todo.priority or "Medium", todo.category or "Practice", now, None))
+    INSERT INTO todos (id, student_id, subject, text, completed, priority, category, created_at, completed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (todo_id, sid, sub, todo.text.strip(), 0, todo.priority or "Medium", todo.category or "Practice", now, None))
     conn.commit()
 
     c.execute("SELECT * FROM todos WHERE id = ?", (todo_id,))
@@ -531,34 +667,57 @@ def delete_todo(todo_id: str):
 
 # --- Profile Endpoints ---
 @app.get("/api/profile")
-def get_profile():
+def get_profile(
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT key, value FROM sync_meta WHERE key IN ('student_name', 'student_id', 'institute', 'class_id')")
-    data = dict(c.fetchall())
+    c.execute("SELECT id, name, institute, class_id, is_primary FROM students WHERE id = ?", (sid,))
+    student = c.fetchone()
     conn.close()
+    if student:
+        return {
+            "student_name": student["name"],
+            "student_id": student["id"],
+            "institute": student["institute"],
+            "class_id": student["class_id"],
+            "is_primary": bool(student["is_primary"])
+        }
     return {
-        "student_name": data.get("student_name", "Rajan Thakral"),
-        "student_id": data.get("student_id", "CON668"),
-        "institute": data.get("institute", "Concept Suratgarh"),
-        "class_id": data.get("class_id", "6458707881")
+        "student_name": "Rajan Thakral",
+        "student_id": "CON668",
+        "institute": "Concept Suratgarh",
+        "class_id": "6458707881",
+        "is_primary": True
     }
 
 @app.post("/api/profile")
-def update_profile(profile: ProfileData):
+def update_profile(
+    profile: ProfileData,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = profile.student_id or x_student_id or "CON668"
     conn = get_connection()
     c = conn.cursor()
-    if profile.student_name is not None:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('student_name', ?)", (profile.student_name.strip(),))
-    if profile.student_id is not None:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('student_id', ?)", (profile.student_id.strip(),))
-    if profile.institute is not None:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('institute', ?)", (profile.institute.strip(),))
-    if profile.class_id is not None:
-        c.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('class_id', ?)", (profile.class_id.strip(),))
-    conn.commit()
+    fields = []
+    params = []
+    if profile.student_name is not None and profile.student_name.strip():
+        fields.append("name = ?")
+        params.append(profile.student_name.strip())
+    if profile.institute is not None and profile.institute.strip():
+        fields.append("institute = ?")
+        params.append(profile.institute.strip())
+    if profile.class_id is not None and profile.class_id.strip():
+        fields.append("class_id = ?")
+        params.append(profile.class_id.strip())
+    if fields:
+        params.append(sid)
+        c.execute(f"UPDATE students SET {', '.join(fields)} WHERE id = ?", params)
+        conn.commit()
     conn.close()
-    return get_profile()
+    return get_profile(x_student_id=sid)
 
 # --- Resources & Challenges API Endpoints ---
 @app.get("/api/resources")
@@ -746,10 +905,14 @@ def delete_resource(resource_id: str):
 
 # --- Daily Study Hours, Analytics & Streaks ---
 @app.get("/api/study-stats")
-def get_study_stats():
+def get_study_stats(
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM study_logs ORDER BY date ASC")
+    c.execute("SELECT * FROM study_logs WHERE student_id = ? ORDER BY date ASC", (sid,))
     rows = [dict(r) for r in c.fetchall()]
     conn.close()
     
@@ -777,14 +940,14 @@ def get_study_stats():
     seven_days_ago = (datetime.now().date() - timedelta(days=6)).strftime("%Y-%m-%d")
     weekly_seconds = sum(r["seconds"] for r in rows if r["date"] >= seven_days_ago)
     active_days_count = len([r for r in rows if r["seconds"] >= 1800])
-    avg_seconds = total_seconds / max(1, active_days_count)
+    avg_seconds = total_seconds / max(1, active_days_count) if active_days_count else 0
     
     return {
         "logs": rows,
         "today_str": today_str,
         "today_seconds": today_sec,
         "today_goal_seconds": today_goal,
-        "today_percentage": min(100, round((today_sec / max(1, today_goal)) * 100)),
+        "today_percentage": min(100, round((today_sec / max(1, today_goal)) * 100)) if today_goal else 0,
         "current_streak": max(current_streak, 1 if today_sec >= 1800 else 0),
         "total_hours": round(total_seconds / 3600, 1),
         "weekly_hours": round(weekly_seconds / 3600, 1),
@@ -792,63 +955,77 @@ def get_study_stats():
     }
 
 @app.post("/api/study-stats/sync")
-def sync_study_log(req: StudySyncRequest):
+def sync_study_log(
+    req: StudySyncRequest,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = x_student_id or "CON668"
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT seconds, goal_seconds, sessions_count FROM study_logs WHERE date = ?", (req.date,))
+    c.execute("SELECT seconds, goal_seconds, sessions_count FROM study_logs WHERE date = ? AND student_id = ?", (req.date, sid))
     existing = c.fetchone()
     now_str = datetime.now().isoformat()
     if existing:
         new_sec = max(existing["seconds"], req.seconds)
         goal = req.goal_seconds or existing["goal_seconds"]
         c.execute("""
-        UPDATE study_logs SET seconds = ?, goal_seconds = ?, updated_at = ? WHERE date = ?
-        """, (new_sec, goal, now_str, req.date))
+        UPDATE study_logs SET seconds = ?, goal_seconds = ?, updated_at = ? WHERE date = ? AND student_id = ?
+        """, (new_sec, goal, now_str, req.date, sid))
     else:
         c.execute("""
-        INSERT INTO study_logs (date, seconds, goal_seconds, sessions_count, notes, updated_at)
-        VALUES (?, ?, ?, 1, ?, ?)
-        """, (req.date, req.seconds, req.goal_seconds or 21600, req.notes or '', now_str))
+        INSERT INTO study_logs (date, student_id, seconds, goal_seconds, sessions_count, notes, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)
+        """, (req.date, sid, req.seconds, req.goal_seconds or 21600, req.notes or '', now_str))
         
     conn.commit()
     conn.close()
     return {"status": "ok", "date": req.date}
 
 @app.post("/api/study-stats/log-offline")
-def log_offline_study(req: StudyManualLogRequest):
+def log_offline_study(
+    req: StudyManualLogRequest,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = x_student_id or "CON668"
     target_date = req.date or datetime.now().strftime("%Y-%m-%d")
     add_sec = max(1, req.minutes * 60)
     now_str = datetime.now().isoformat()
     
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT seconds, goal_seconds, sessions_count, notes FROM study_logs WHERE date = ?", (target_date,))
+    c.execute("SELECT seconds, goal_seconds, sessions_count, notes FROM study_logs WHERE date = ? AND student_id = ?", (target_date, sid))
     existing = c.fetchone()
     if existing:
         new_sec = existing["seconds"] + add_sec
         new_count = existing["sessions_count"] + 1
         note_str = (existing["notes"] + " | " + req.note) if existing["notes"] else req.note
         c.execute("""
-        UPDATE study_logs SET seconds = ?, sessions_count = ?, notes = ?, updated_at = ? WHERE date = ?
-        """, (new_sec, new_count, note_str, now_str, target_date))
+        UPDATE study_logs SET seconds = ?, sessions_count = ?, notes = ?, updated_at = ? WHERE date = ? AND student_id = ?
+        """, (new_sec, new_count, note_str, now_str, target_date, sid))
     else:
         c.execute("""
-        INSERT INTO study_logs (date, seconds, goal_seconds, sessions_count, notes, updated_at)
-        VALUES (?, ?, 21600, 1, ?, ?)
-        """, (target_date, add_sec, req.note or 'Offline Study', now_str))
+        INSERT INTO study_logs (date, student_id, seconds, goal_seconds, sessions_count, notes, updated_at)
+        VALUES (?, ?, ?, 21600, 1, ?, ?)
+        """, (target_date, sid, add_sec, req.note or 'Offline Study', now_str))
         
     conn.commit()
     conn.close()
     return {"status": "ok", "date": target_date, "added_seconds": add_sec}
 
 @app.put("/api/study-stats/goal")
-def set_study_goal(req: StudyGoalRequest):
+def set_study_goal(
+    req: StudyGoalRequest,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = x_student_id or "CON668"
     new_goal_sec = int(max(1, req.goal_hours) * 3600)
     today_str = datetime.now().strftime("%Y-%m-%d")
     conn = get_connection()
     c = conn.cursor()
-    c.execute("UPDATE study_logs SET goal_seconds = ? WHERE date >= ?", (new_goal_sec, today_str))
+    c.execute("UPDATE study_logs SET goal_seconds = ? WHERE student_id = ? AND date >= ?", (new_goal_sec, sid, today_str))
     conn.commit()
+    conn.close()
+    return {"status": "ok", "goal_seconds": new_goal_sec, "goal_hours": req.goal_hours}
     conn.close()
     return {"status": "ok", "goal_seconds": new_goal_sec, "goal_hours": req.goal_hours}
 

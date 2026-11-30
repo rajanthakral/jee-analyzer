@@ -10,7 +10,8 @@ import {
   Camera, Upload, Zap, ChevronDown, CheckSquare, BarChart3, AlertTriangle,
   CalendarDays, CheckCircle, ArrowRight, Edit3, Edit2, Save, Code,
   Trash2, Plus, ListTodo, X, Play, Pause, RotateCcw, Timer, Bell,
-  ChevronLeft, FileText, FolderOpen, UploadCloud, Bookmark, Settings
+  ChevronLeft, FileText, FolderOpen, UploadCloud, Bookmark, Settings,
+  User, Lock, Key, LogIn, UserPlus, LogOut, Shield
 } from 'lucide-react';
 
 import MathText from './components/MathText';
@@ -24,16 +25,60 @@ export default function App() {
   const [todos, setTodos] = useState([]);
   const [loading, setLoading] = useState(true);
   
-  // Student Profile State
+  // Student Profile & Multi-Tenant PIN Security States
+  const [currentStudentId, setCurrentStudentId] = useState(() => {
+    return localStorage.getItem('jee_student_id') || 'CON668';
+  });
+  const [isUnlocked, setIsUnlocked] = useState(() => {
+    const sid = localStorage.getItem('jee_student_id') || 'CON668';
+    return localStorage.getItem(`jee_unlocked_${sid}`) === 'true';
+  });
+  const [studentsList, setStudentsList] = useState([]);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [selectedStudentForLogin, setSelectedStudentForLogin] = useState(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [isPinVerifying, setIsPinVerifying] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState('select'); // 'select' | 'create'
+  
+  // Create friend profile state
+  const [newFriendName, setNewFriendName] = useState('');
+  const [newFriendInstitute, setNewFriendInstitute] = useState('Concept Suratgarh');
+  const [newFriendPin, setNewFriendPin] = useState('');
+  const [newFriendConfirmPin, setNewFriendConfirmPin] = useState('');
+  const [createFriendError, setCreateFriendError] = useState('');
+  const [isCreatingFriend, setIsCreatingFriend] = useState(false);
+
+  // Change PIN modal state
+  const [showChangePinModal, setShowChangePinModal] = useState(false);
+  const [oldPinInput, setOldPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmNewPinInput, setConfirmNewPinInput] = useState('');
+  const [changePinError, setChangePinError] = useState('');
+  const [changePinSuccess, setChangePinSuccess] = useState('');
+  const [isUpdatingPin, setIsUpdatingPin] = useState(false);
+
   const [profile, setProfile] = useState({
     student_name: 'Rajan Thakral',
     student_id: 'CON668',
     institute: 'Concept Suratgarh',
-    class_id: '6458707881'
+    class_id: '6458707881',
+    is_primary: true
   });
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+
+  // Helper for all authenticated API requests
+  const apiFetch = (url, options = {}) => {
+    const isFormData = options.body instanceof FormData;
+    const headers = {
+      'X-Student-Id': currentStudentId,
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(options.headers || {})
+    };
+    return fetch(url, { ...options, headers });
+  };
   
   // To-Do Tracker States
   const [newTodoText, setNewTodoText] = useState({ Physics: '', Chemistry: '', Mathematics: '' });
@@ -247,7 +292,7 @@ export default function App() {
           const next = prev + 1;
           try { localStorage.setItem(todayKey, next.toString()); } catch (e) {}
           if (next % 15 === 0) {
-            fetch('/api/study-stats/sync', {
+            apiFetch('/api/study-stats/sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ date: getLocalDateString(), seconds: next })
@@ -274,7 +319,7 @@ export default function App() {
       }, 1000);
     } else if (todayStudySeconds > 0) {
       // Sync on pause
-      fetch('/api/study-stats/sync', {
+      apiFetch('/api/study-stats/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: getLocalDateString(), seconds: todayStudySeconds })
@@ -299,20 +344,38 @@ export default function App() {
   const fileInputRef = useRef(null);
   const [uploadingForQ, setUploadingForQ] = useState(null);
 
+  // Fetch students list
+  const loadStudentsList = async () => {
+    try {
+      const res = await fetch('/api/students');
+      if (res.ok) {
+        const list = await res.json();
+        setStudentsList(list);
+        return list;
+      }
+    } catch (err) {
+      console.error("Failed to load students list:", err);
+    }
+    return [];
+  };
+
   // Fetch initial data
-  const fetchData = async () => {
+  const fetchData = async (targetStudentId) => {
+    const sid = targetStudentId || currentStudentId;
+    const authHeaders = { 'X-Student-Id': sid };
     try {
       setLoading(true);
-      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes] = await Promise.all([
-        fetch('/api/stats').then(r => r.json()),
-        fetch('/api/tests').then(r => r.json()),
-        fetch('/api/questions').then(r => r.json()),
-        fetch('/api/schedule').then(r => r.json()),
+      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes, studentsRes] = await Promise.all([
+        fetch('/api/stats', { headers: authHeaders }).then(r => r.json()),
+        fetch('/api/tests', { headers: authHeaders }).then(r => r.json()),
+        fetch('/api/questions', { headers: authHeaders }).then(r => r.json()),
+        fetch('/api/schedule', { headers: authHeaders }).then(r => r.json()),
         fetch('/api/sync/status').then(r => r.json()),
-        fetch('/api/todos').then(r => r.json()).catch(() => []),
-        fetch('/api/profile').then(r => r.json()).catch(() => null),
+        apiFetch('/api/todos', { headers: authHeaders }).then(r => r.json()).catch(() => []),
+        apiFetch('/api/profile', { headers: authHeaders }).then(r => r.json()).catch(() => null),
         fetch('/api/resources').then(r => r.json()).catch(() => []),
-        fetch('/api/study-stats').then(r => r.json()).catch(() => null)
+        fetch('/api/study-stats', { headers: authHeaders }).then(r => r.json()).catch(() => null),
+        fetch('/api/students').then(r => r.json()).catch(() => [])
       ]);
 
       setStats(statsRes);
@@ -321,6 +384,9 @@ export default function App() {
       setSchedule(scheduleRes);
       setTodos(Array.isArray(todosRes) ? todosRes : []);
       setResources(Array.isArray(resourcesRes) ? resourcesRes : []);
+      if (Array.isArray(studentsRes)) {
+        setStudentsList(studentsRes);
+      }
       if (studyStatsRes) {
         setStudyStats(studyStatsRes);
         if (studyStatsRes.today_seconds && studyStatsRes.today_seconds > todayStudySeconds) {
@@ -346,12 +412,173 @@ export default function App() {
     fetchData();
   }, []);
 
+  // --- Student Profile & PIN Security Handlers ---
+  const handleLockProfile = () => {
+    localStorage.removeItem(`jee_unlocked_${currentStudentId}`);
+    setIsUnlocked(false);
+    loadStudentsList();
+    setShowProfileModal(true);
+    setPinInput('');
+    setPinError('');
+  };
+
+  const handleVerifyPin = async (e) => {
+    if (e) e.preventDefault();
+    const targetStudent = selectedStudentForLogin || studentsList.find(s => s.id === currentStudentId) || { id: 'CON668', name: 'Rajan Thakral' };
+    if (!pinInput.trim()) {
+      setPinError('Please enter your 4-digit PIN');
+      return;
+    }
+
+    setIsPinVerifying(true);
+    setPinError('');
+    try {
+      const res = await fetch('/api/students/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: targetStudent.id,
+          pin: pinInput.trim()
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setPinError(err.detail || 'Incorrect PIN. Please try again.');
+        setIsPinVerifying(false);
+        return;
+      }
+
+      const data = await res.json();
+      const newSid = data.student.id;
+      setCurrentStudentId(newSid);
+      localStorage.setItem('jee_student_id', newSid);
+      localStorage.setItem(`jee_unlocked_${newSid}`, 'true');
+      setIsUnlocked(true);
+      setShowProfileModal(false);
+      setPinInput('');
+      setSelectedStudentForLogin(null);
+      await fetchData(newSid);
+    } catch (err) {
+      setPinError('Connection error while verifying PIN.');
+    } finally {
+      setIsPinVerifying(false);
+    }
+  };
+
+  const handleCreateFriendProfile = async (e) => {
+    if (e) e.preventDefault();
+    const name = newFriendName.trim();
+    const pin = newFriendPin.trim();
+    const confirmPin = newFriendConfirmPin.trim();
+
+    if (!name) {
+      setCreateFriendError('Please enter friend name');
+      return;
+    }
+    if (pin.length < 4) {
+      setCreateFriendError('PIN must be at least 4 digits');
+      return;
+    }
+    if (pin !== confirmPin) {
+      setCreateFriendError('PINs do not match');
+      return;
+    }
+
+    setIsCreatingFriend(true);
+    setCreateFriendError('');
+    try {
+      const res = await fetch('/api/students/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name,
+          institute: newFriendInstitute.trim() || 'Concept Suratgarh',
+          pin: pin
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setCreateFriendError(err.detail || 'Failed to create profile');
+        setIsCreatingFriend(false);
+        return;
+      }
+
+      const newStudent = await res.json();
+      setCurrentStudentId(newStudent.id);
+      localStorage.setItem('jee_student_id', newStudent.id);
+      localStorage.setItem(`jee_unlocked_${newStudent.id}`, 'true');
+      setIsUnlocked(true);
+      setShowProfileModal(false);
+      setNewFriendName('');
+      setNewFriendPin('');
+      setNewFriendConfirmPin('');
+      await fetchData(newStudent.id);
+    } catch (err) {
+      setCreateFriendError('Connection error while creating profile');
+    } finally {
+      setIsCreatingFriend(false);
+    }
+  };
+
+  const handleUpdatePin = async (e) => {
+    if (e) e.preventDefault();
+    if (!oldPinInput.trim()) {
+      setChangePinError('Please enter your current PIN');
+      return;
+    }
+    if (newPinInput.trim().length < 4) {
+      setChangePinError('New PIN must be at least 4 digits');
+      return;
+    }
+    if (newPinInput !== confirmNewPinInput) {
+      setChangePinError('New PINs do not match');
+      return;
+    }
+
+    setIsUpdatingPin(true);
+    setChangePinError('');
+    setChangePinSuccess('');
+    try {
+      const res = await fetch('/api/students/pin', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: currentStudentId,
+          old_pin: oldPinInput.trim(),
+          new_pin: newPinInput.trim()
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setChangePinError(err.detail || 'Failed to update PIN');
+        setIsUpdatingPin(false);
+        return;
+      }
+
+      setChangePinSuccess('PIN updated successfully!');
+      setTimeout(() => {
+        setShowChangePinModal(false);
+        setOldPinInput('');
+        setNewPinInput('');
+        setConfirmNewPinInput('');
+        setChangePinSuccess('');
+      }, 1200);
+    } catch (err) {
+      setChangePinError('Connection error while updating PIN');
+    } finally {
+      setIsUpdatingPin(false);
+    }
+  };
+
   // --- To-Do Handlers ---
   const handleToggleTodo = async (id, currentCompleted) => {
     const newCompleted = currentCompleted === 1 ? 0 : 1;
     setTodos(prev => prev.map(t => t.id === id ? { ...t, completed: newCompleted } : t));
     try {
-      const res = await fetch(`/api/todos/${id}`, {
+      const res = await apiFetch(`/api/todos/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ completed: newCompleted })
@@ -395,7 +622,7 @@ export default function App() {
     setNewTodoText(prev => ({ ...prev, [subject]: '' }));
 
     try {
-      const res = await fetch('/api/todos', {
+      const res = await apiFetch('/api/todos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -436,7 +663,7 @@ export default function App() {
     setTodos(prev => prev.map(t => t.id === id ? { ...t, text: trimmed } : t));
     setEditingTodoId(null);
     try {
-      const res = await fetch(`/api/todos/${id}`, {
+      const res = await apiFetch(`/api/todos/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: trimmed })
@@ -453,7 +680,7 @@ export default function App() {
   const handleDeleteTodo = async (id) => {
     setTodos(prev => prev.filter(t => t.id !== id));
     try {
-      await fetch(`/api/todos/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/todos/${id}`, { method: 'DELETE' });
     } catch (err) {
       console.error("Delete todo error:", err);
     }
@@ -473,7 +700,7 @@ export default function App() {
     setProfile(prev => ({ ...prev, student_name: name }));
     setEditingProfile(false);
     try {
-      await fetch('/api/profile', {
+      await apiFetch('/api/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ student_name: name })
@@ -535,7 +762,7 @@ export default function App() {
         return s;
       }));
 
-      const res = await fetch('/api/ingest', {
+      const res = await apiFetch('/api/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -717,7 +944,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch('/api/study-stats/log-offline', {
+      const res = await apiFetch('/api/study-stats/log-offline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -750,7 +977,7 @@ export default function App() {
     const hours = parseFloat(goalHoursInput);
     if (isNaN(hours) || hours <= 0) return;
     try {
-      const res = await fetch('/api/study-stats/goal', {
+      const res = await apiFetch('/api/study-stats/goal', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ goal_hours: hours })
@@ -911,13 +1138,67 @@ export default function App() {
             </div>
           </div>
 
-          {/* Sync Button & Modal */}
+          {/* Student Profile Pill & Security Controls */}
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex flex-col text-right">
-              <span className="text-[11px] text-slate-400">Daily Test Series Analyzer</span>
-              <span className="text-[10px] text-slate-500 flex items-center justify-end gap-1 font-mono">
-                <Clock className="w-3 h-3 text-slate-400" /> Last update: {lastSynced}
-              </span>
+            <div className="flex items-center gap-2.5 bg-slate-900/90 border border-slate-700/80 hover:border-cyan-500/50 rounded-xl px-3 py-1.5 transition-all shadow-sm">
+              <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs ${
+                profile.is_primary ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+              }`}>
+                {profile.student_name ? profile.student_name.charAt(0).toUpperCase() : 'S'}
+              </div>
+              <div className="flex flex-col text-left">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-slate-100 max-w-[130px] truncate">
+                    {profile.student_name || 'Rajan Thakral'}
+                  </span>
+                  {profile.is_primary ? (
+                    <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1 py-0.2 rounded font-mono font-semibold">ADMIN</span>
+                  ) : (
+                    <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1 py-0.2 rounded font-mono font-semibold">STUDENT</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
+                  <span>{currentStudentId}</span>
+                  <span className="text-slate-600">•</span>
+                  <span className="text-emerald-400 flex items-center gap-0.5">
+                    <ShieldCheck className="w-2.5 h-2.5" /> PIN Protected
+                  </span>
+                </div>
+              </div>
+
+              <div className="h-4 w-[1px] bg-slate-700 mx-0.5" />
+
+              {/* Quick Switch Profile Button */}
+              <button
+                onClick={() => {
+                  loadStudentsList();
+                  setShowProfileModal(true);
+                }}
+                className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                title="Switch Profile / Add Friend"
+              >
+                <User className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-[11px] font-medium">Switch</span>
+              </button>
+
+              {/* Quick Lock Button */}
+              <button
+                onClick={handleLockProfile}
+                className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-rose-400 text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                title="Lock Dashboard with PIN"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-[11px] font-medium">Lock</span>
+              </button>
+
+              {/* Change PIN Button */}
+              <button
+                onClick={() => setShowChangePinModal(true)}
+                className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-amber-400 text-xs flex items-center cursor-pointer transition-colors"
+                title="Change Security PIN"
+              >
+                <Key className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             {/* SYNC / EXTRACT BUTTON */}
@@ -3463,6 +3744,379 @@ export default function App() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Profile Switcher & PIN Lock Modal */}
+      {(showProfileModal || !isUnlocked) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-[#090e1a] border border-cyan-500/40 rounded-2xl max-w-md w-full p-6 shadow-2xl shadow-cyan-500/20 text-slate-100 relative">
+            {/* Close button only if already unlocked (switching profile) */}
+            {isUnlocked && (
+              <button 
+                onClick={() => {
+                  setShowProfileModal(false);
+                  setPinError('');
+                  setPinInput('');
+                }}
+                className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800/80 cursor-pointer transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+
+            {/* Header */}
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/30">
+                <Shield className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+                  JEE Profile & PIN Security
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {profileModalTab === 'select' 
+                    ? 'Select your student profile and enter PIN' 
+                    : 'Create a private personal profile for a friend'}
+                </p>
+              </div>
+            </div>
+
+            {/* Tabs */}
+            <div className="flex border-b border-slate-800 mb-5">
+              <button
+                onClick={() => {
+                  setProfileModalTab('select');
+                  setPinError('');
+                }}
+                className={`pb-2 px-3 text-xs font-semibold border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
+                  profileModalTab === 'select'
+                    ? 'border-cyan-400 text-cyan-300'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Unlock Profile</span>
+              </button>
+              <button
+                onClick={() => {
+                  setProfileModalTab('create');
+                  setCreateFriendError('');
+                }}
+                className={`pb-2 px-3 text-xs font-semibold border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
+                  profileModalTab === 'create'
+                    ? 'border-purple-400 text-purple-300'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>+ New Friend Profile</span>
+              </button>
+            </div>
+
+            {/* Tab 1: Unlock Profile */}
+            {profileModalTab === 'select' && (
+              <form onSubmit={handleVerifyPin} className="space-y-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-2">
+                    Select Profile:
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 max-h-48 overflow-y-auto pr-1">
+                    {(studentsList.length > 0 ? studentsList : [{ id: 'CON668', name: 'Rajan Thakral', institute: 'Concept Suratgarh', is_primary: 1 }]).map((stu) => {
+                      const isSelected = (selectedStudentForLogin ? selectedStudentForLogin.id : currentStudentId) === stu.id;
+                      return (
+                        <div
+                          key={stu.id}
+                          onClick={() => {
+                            setSelectedStudentForLogin(stu);
+                            setPinError('');
+                          }}
+                          className={`p-2.5 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+                            isSelected
+                              ? 'border-cyan-400/80 bg-cyan-950/40 shadow-sm shadow-cyan-500/20'
+                              : 'border-slate-800 bg-slate-900/60 hover:border-slate-700 hover:bg-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs ${
+                              stu.is_primary ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                            }`}>
+                              {stu.name.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                                {stu.name}
+                                {stu.is_primary ? (
+                                  <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1 py-0.2 rounded font-mono">PRIMARY</span>
+                                ) : (
+                                  <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1 py-0.2 rounded font-mono">STUDENT</span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                ID: {stu.id} • {stu.institute || 'Concept Suratgarh'}
+                              </div>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <CheckCircle2 className="w-4 h-4 text-cyan-400" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* PIN Input */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+                      <Key className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>4-Digit Security PIN:</span>
+                    </label>
+                    {(selectedStudentForLogin?.id === 'CON668' || (!selectedStudentForLogin && currentStudentId === 'CON668')) && (
+                      <span className="text-[10px] text-slate-500 font-mono">Default: 2027</span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    maxLength={8}
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => {
+                      setPinInput(e.target.value);
+                      setPinError('');
+                    }}
+                    placeholder="••••"
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-4 py-2.5 text-center text-xl tracking-[0.4em] font-mono text-white outline-none shadow-inner"
+                  />
+                </div>
+
+                {pinError && (
+                  <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{pinError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isPinVerifying}
+                  className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-black flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-cyan-500/25 transition-all active:scale-[0.98] disabled:opacity-60"
+                >
+                  {isPinVerifying ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Verifying Security PIN...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Unlock & Access Dashboard</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {/* Tab 2: Create Friend Profile */}
+            {profileModalTab === 'create' && (
+              <form onSubmit={handleCreateFriendProfile} className="space-y-3.5">
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">
+                    Friend's Full Name:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newFriendName}
+                    onChange={(e) => setNewFriendName(e.target.value)}
+                    placeholder="e.g. Aman Sharma"
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">
+                    Coaching / Institute:
+                  </label>
+                  <input
+                    type="text"
+                    value={newFriendInstitute}
+                    onChange={(e) => setNewFriendInstitute(e.target.value)}
+                    placeholder="Concept Suratgarh"
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-300 block mb-1">
+                      4-Digit PIN:
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={6}
+                      required
+                      value={newFriendPin}
+                      onChange={(e) => setNewFriendPin(e.target.value)}
+                      placeholder="••••"
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-center font-mono tracking-widest text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-300 block mb-1">
+                      Confirm PIN:
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={6}
+                      required
+                      value={newFriendConfirmPin}
+                      onChange={(e) => setNewFriendConfirmPin(e.target.value)}
+                      placeholder="••••"
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-center font-mono tracking-widest text-white outline-none"
+                    />
+                  </div>
+                </div>
+
+                {createFriendError && (
+                  <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{createFriendError}</span>
+                  </div>
+                )}
+
+                <div className="p-2.5 bg-slate-950/70 border border-slate-800 rounded-xl text-[11px] text-slate-400 space-y-1">
+                  <p className="text-cyan-300 font-semibold flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5" /> 100% Private Student Data:
+                  </p>
+                  <p>
+                    Your friend gets an isolated tracker for test marks, mistake notebook, and study logs, while sharing the 58-test DTS syllabus and Physics challenges.
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isCreatingFriend}
+                  className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-400 hover:to-indigo-500 text-white flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-purple-500/25 transition-all active:scale-[0.98] disabled:opacity-60"
+                >
+                  {isCreatingFriend ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Creating Profile...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Create Profile & Start Tracking</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Change PIN Modal */}
+      {showChangePinModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-[#090e1a] border border-amber-500/40 rounded-2xl max-w-sm w-full p-6 shadow-2xl shadow-amber-500/20 text-slate-100 relative">
+            <button 
+              onClick={() => {
+                setShowChangePinModal(false);
+                setChangePinError('');
+                setChangePinSuccess('');
+              }}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800/80 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center">
+                <Key className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Change Security PIN</h3>
+                <p className="text-[11px] text-slate-400">For {profile.student_name} ({currentStudentId})</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleUpdatePin} className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Current PIN:</label>
+                <input
+                  type="password"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  value={oldPinInput}
+                  onChange={(e) => setOldPinInput(e.target.value)}
+                  placeholder="••••"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">New 4-Digit PIN:</label>
+                <input
+                  type="password"
+                  maxLength={6}
+                  required
+                  value={newPinInput}
+                  onChange={(e) => setNewPinInput(e.target.value)}
+                  placeholder="••••"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Confirm New PIN:</label>
+                <input
+                  type="password"
+                  maxLength={6}
+                  required
+                  value={confirmNewPinInput}
+                  onChange={(e) => setConfirmNewPinInput(e.target.value)}
+                  placeholder="••••"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono tracking-widest text-white outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {changePinError && (
+                <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                  <span>{changePinError}</span>
+                </div>
+              )}
+
+              {changePinSuccess && (
+                <div className="p-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                  <span>{changePinSuccess}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button 
+                  type="button"
+                  onClick={() => setShowChangePinModal(false)}
+                  className="px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button 
+                  type="submit"
+                  disabled={isUpdatingPin}
+                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-black flex items-center gap-1.5 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+                >
+                  {isUpdatingPin ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Update PIN</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

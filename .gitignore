@@ -17,6 +17,7 @@ venv/
 .vscode/
 .idea/
 *.log
+*.bak*
 
 # Keep dist and database for 1-click cloud deploy!
 !frontend/dist/

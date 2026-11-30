@@ -18,11 +18,33 @@ def get_connection():
 def init_db():
     conn = get_connection()
     cursor = conn.cursor()
+
+    # Students table for multi-user / friend profiles
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS students (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        institute TEXT DEFAULT 'Concept Suratgarh',
+        class_id TEXT DEFAULT '6458707881',
+        pin TEXT NOT NULL,
+        is_primary INTEGER DEFAULT 0,
+        created_at TEXT
+    )
+    """)
+
+    # Seed Rajan as primary profile if empty
+    cursor.execute("SELECT COUNT(*) FROM students")
+    if cursor.fetchone()[0] == 0:
+        cursor.execute("""
+        INSERT INTO students (id, name, institute, class_id, pin, is_primary, created_at)
+        VALUES ('CON668', 'Rajan Thakral', 'Concept Suratgarh', '6458707881', '2027', 1, '2026-11-20T10:00:00')
+        """)
     
-    # Tests table
+    # Tests table (Multi-student partitioned by student_id)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS tests (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        student_id TEXT NOT NULL DEFAULT 'CON668',
         title TEXT NOT NULL,
         date TEXT,
         max_marks INTEGER DEFAULT 180,
@@ -38,7 +60,8 @@ def init_db():
         wrong_count INTEGER DEFAULT 0,
         unattempted_count INTEGER DEFAULT 0,
         accuracy REAL DEFAULT 0,
-        status TEXT DEFAULT 'Completed'
+        status TEXT DEFAULT 'Completed',
+        PRIMARY KEY (id, student_id)
     )
     """)
     
@@ -46,6 +69,7 @@ def init_db():
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS questions (
         id TEXT PRIMARY KEY,
+        student_id TEXT NOT NULL DEFAULT 'CON668',
         test_id TEXT NOT NULL,
         test_title TEXT NOT NULL,
         item_type TEXT DEFAULT 'wrong', -- 'wrong', 'unattempted', 'correct'
@@ -65,8 +89,7 @@ def init_db():
         screenshot_url TEXT,
         status TEXT DEFAULT 'to_solve',  -- 'to_solve', 'attempted', 'mastered'
         notes TEXT DEFAULT '',
-        created_at TEXT,
-        FOREIGN KEY (test_id) REFERENCES tests (id)
+        created_at TEXT
     )
     """)
 
@@ -74,6 +97,7 @@ def init_db():
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS todos (
         id TEXT PRIMARY KEY,
+        student_id TEXT NOT NULL DEFAULT 'CON668',
         subject TEXT NOT NULL,          -- 'Physics', 'Chemistry', 'Mathematics'
         text TEXT NOT NULL,
         completed INTEGER DEFAULT 0,    -- 0 = pending, 1 = completed
@@ -112,12 +136,14 @@ def init_db():
     # Daily Study Logs & Streaks Table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS study_logs (
-        date TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        student_id TEXT NOT NULL DEFAULT 'CON668',
         seconds INTEGER DEFAULT 0,
         goal_seconds INTEGER DEFAULT 21600, -- default 6 hours (21,600s)
         sessions_count INTEGER DEFAULT 1,
         notes TEXT DEFAULT '',
-        updated_at TEXT
+        updated_at TEXT,
+        PRIMARY KEY (date, student_id)
     )
     """)
     
