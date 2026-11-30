@@ -3418,14 +3418,37 @@ export default function App() {
               </div>
             </div>
 
-            {/* PDF Iframe */}
-            <div className="flex-1 w-full bg-slate-950 relative overflow-hidden">
-              <iframe
+            {/* PDF Viewer with Mobile / Browser Fallback */}
+            <div className="flex-1 w-full bg-slate-950 relative overflow-hidden flex flex-col">
+              <object
                 key={`${activePdf.id}-p${activePdfPage}`}
-                src={`/api/resources/${activePdf.id}/file#page=${activePdfPage}`}
-                title={activePdf.title}
-                className="w-full h-full border-0"
-              />
+                data={`/api/resources/${activePdf.id}/file#page=${activePdfPage}`}
+                type="application/pdf"
+                className="w-full h-full flex-1 border-0"
+              >
+                <iframe
+                  src={`/api/resources/${activePdf.id}/file#page=${activePdfPage}`}
+                  title={activePdf.title}
+                  className="w-full h-full border-0"
+                >
+                  <div className="flex flex-col items-center justify-center h-full p-8 text-center bg-slate-900/90 text-slate-300">
+                    <FileText className="w-14 h-14 text-cyan-400 mb-3" />
+                    <h4 className="text-sm font-bold text-white mb-2">{activePdf.title}</h4>
+                    <p className="text-xs text-slate-400 mb-4 max-w-sm">
+                      Your browser does not support embedded PDF preview on this device. You can open or download it with one tap:
+                    </p>
+                    <a
+                      href={`/api/resources/${activePdf.id}/file`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-5 py-2.5 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-cyan-500/25 cursor-pointer"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>Open / Download PDF</span>
+                    </a>
+                  </div>
+                </iframe>
+              </object>
             </div>
           </div>
         </div>

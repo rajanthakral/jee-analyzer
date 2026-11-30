@@ -758,16 +758,43 @@ def get_resource_file(resource_id: str):
     row = c.fetchone()
     conn.close()
     if not row:
-        raise HTTPException(status_code=404, detail="Resource not found")
+        raise HTTPException(status_code=404, detail="Resource not found in library")
         
-    file_path = Path(row["file_path"])
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail=f"PDF file not found on disk at {file_path}")
+    raw_path = row["file_path"]
+    filename = row["filename"]
+    
+    # Robust resolution across Windows, Render Linux, and relative paths
+    candidates = [
+        Path(raw_path),
+        Path(__file__).parent / raw_path,
+        Path(__file__).parent.parent / raw_path,
+        RESOURCE_UPLOAD_DIR / "Challenges" / filename,
+        RESOURCE_UPLOAD_DIR / "Physics" / filename,
+        RESOURCE_UPLOAD_DIR / "Chemistry" / filename,
+        RESOURCE_UPLOAD_DIR / "Mathematics" / filename,
+        Path(r"d:\lacture\JEE 2027 Challenges-20261125T153613Z-1-001\JEE 2027 Challenges") / filename
+    ]
+    
+    target_file = None
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            target_file = cand
+            break
+            
+    if not target_file:
+        # Search recursively inside RESOURCE_UPLOAD_DIR
+        for found in RESOURCE_UPLOAD_DIR.rglob(filename):
+            if found.is_file():
+                target_file = found
+                break
+                
+    if not target_file:
+        raise HTTPException(status_code=404, detail=f"PDF document '{filename}' is not available on disk.")
         
     return FileResponse(
-        path=str(file_path),
+        path=str(target_file),
         media_type="application/pdf",
-        filename=row["filename"],
+        filename=filename,
         content_disposition_type="inline"
     )
 

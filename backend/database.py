@@ -200,7 +200,8 @@ def sync_local_challenges():
     """
     Scans the local Physics challenges folder and ensures all PDFs are present in the resources table.
     """
-    challenge_dir = r"d:\lacture\JEE 2027 Challenges-20261125T153613Z-1-001\JEE 2027 Challenges"
+    repo_challenges = RESOURCE_UPLOAD_DIR / "Challenges"
+    challenge_dir = str(repo_challenges) if repo_challenges.exists() else r"d:\lacture\JEE 2027 Challenges-20261125T153613Z-1-001\JEE 2027 Challenges"
     if not os.path.exists(challenge_dir):
         return
 
@@ -239,11 +240,13 @@ def sync_local_challenges():
                         pass
                         
                 res_id = "res_" + f.lower().replace(" ", "_").replace(".", "_")[:40]
+                portable_path = f"uploads/resources/Challenges/{f}"
                 
                 c.execute("""
-                INSERT OR IGNORE INTO resources (id, title, filename, file_path, subject, category, file_size_mb, total_pages, last_page, notes, created_at)
+                INSERT INTO resources (id, title, filename, file_path, subject, category, file_size_mb, total_pages, last_page, notes, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?)
-                """, (res_id, clean_title, f, full_path, "Physics", cat, size_mb, pages, datetime.now().isoformat()))
+                ON CONFLICT(id) DO UPDATE SET file_path = excluded.file_path
+                """, (res_id, clean_title, f, portable_path, "Physics", cat, size_mb, pages, datetime.now().isoformat()))
 
     conn.commit()
     conn.close()
