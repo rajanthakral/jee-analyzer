@@ -1,0 +1,25 @@
+{
+  "state": {
+    "paper": {
+      "name": "",
+      "questions": {},
+      "duration": 0,
+      "totalQuestions": 0
+    },
+    "exam": {
+      "answers": {},
+      "timeSpent": 0,
+      "selectedQuestionIndex": 0
+    },
+    "questions": [],
+    "totalQuestionsAnswered": 0,
+    "questionsAnsweredPerSection": {
+      "6b0139366277a400320f6453": 15,
+      "6b0139366277a400320f6454": 15,
+      "6b0139366277a400320f6455": 0
+    },
+    "assets": [],
+    "currentTimeStamp": 1795534558568
+  },
+  "version": 0
+}

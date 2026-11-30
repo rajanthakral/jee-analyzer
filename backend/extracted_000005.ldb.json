@@ -1,0 +1,21 @@
+{
+  "state": {
+    "paper": {
+      "name": "",
+      "questions": {},
+      "duration": 0,
+      "totalQuestions": 0
+    },
+    "exam": {
+      "answers": {},
+      "timeSpent": 0,
+      "selectedQuestionIndex": 0
+    },
+    "questions": [],
+    "totalQuestionsAnswered": 0,
+    "questionsAnsweredPerSection": {},
+    "assets": [],
+    "currentTimeStamp": 1794821165563
+  },
+  "version": 0
+}

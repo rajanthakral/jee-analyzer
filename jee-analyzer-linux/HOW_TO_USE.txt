@@ -1,0 +1,57 @@
+========================================================================
+🚀 JEE TEST ANALYZER — LINUX QUICK START GUIDE
+Concept Suratgarh • Daily Test Series (DTS) Schedule & Performance
+========================================================================
+
+✅ 100% STANDALONE & ZERO-DEPENDENCY!
+- NO pip required!
+- NO external packages required!
+- NO Node.js / npm required!
+Runs out-of-the-box on ANY Linux system with standard Python 3.
+
+
+------------------------------------------------------------------------
+📌 HOW TO START (JUST 1 COMMAND!)
+------------------------------------------------------------------------
+Open terminal inside this folder and run:
+
+    python3 run.py
+
+(Or: chmod +x run.sh && ./run.sh)
+
+Your browser will automatically open:
+👉 http://localhost:8000
+
+
+------------------------------------------------------------------------
+✨ WHAT IS PRELOADED FOR YOU?
+------------------------------------------------------------------------
+✔ Full 58-Test Syllabus Schedule:
+  - Official Concept Suratgarh schedule (16 Nov 2026 to 16 Jan 2027).
+  - Searchable chapter-wise syllabus across Physics, Chemistry, Maths.
+  - Official PDF (DTS_TEST_SERIES_SYLLABUS.pdf) is bundled in this folder.
+
+✔ Clean Tests Table (Ready to Edit or Sync):
+  - All 58 tests listed starting with 0 marks.
+  - Click "Edit Marks" on any test row to:
+    * Mark 🔴 Absent, 🟢 Present, or 🟡 Unattempted
+    * Enter your scores manually
+    * Or sync automatically with Teachmint!
+
+✔ 3-Column Subject Study To-Do Tracker:
+  - Dedicated columns for ⚛️ Physics, 🧪 Chemistry, 📐 Mathematics.
+  - Interactive checkboxes, in-place inline editing, and priority tags.
+
+
+------------------------------------------------------------------------
+🔑 HOW TO CONNECT YOUR TEACHMINT ACCOUNT
+------------------------------------------------------------------------
+1. At http://localhost:8000, click "⚡ SYNC PORTAL DATA".
+2. Open Teachmint in your browser and log in with your Phone & OTP:
+   https://teachmint.com/student/class/6458707881/assessment
+3. Drag the "⭐ Sync to Analyzer" button to your bookmarks bar.
+4. While viewing any test report (e.g. DTS - 5 Report), click the bookmark!
+5. All your genuine marks and wrong questions will sync into your analyzer!
+
+(Alternative: Press F12 on Teachmint -> Console tab -> paste the command shown in the sync modal)
+========================================================================

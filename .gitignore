@@ -1,0 +1,24 @@
+# Node dependencies
+node_modules/
+frontend/node_modules/
+
+# Python cache
+__pycache__/
+backend/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+
+# Vite & IDE
+.vscode/
+.idea/
+*.log
+
+# Keep dist and database for 1-click cloud deploy!
+!frontend/dist/
+!backend/dist/
+!backend/jee_tracker.db
