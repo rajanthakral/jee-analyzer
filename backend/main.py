@@ -64,6 +64,7 @@ class StudentCreate(BaseModel):
     institute: Optional[str] = "Concept Suratgarh"
     class_id: Optional[str] = "6458707881"
     pin: str
+    student_id: Optional[str] = None
 
 class StudentPinUpdate(BaseModel):
     student_id: str
@@ -172,34 +173,52 @@ def create_student(req: StudentCreate, background_tasks: BackgroundTasks):
     if len(pin) < 4:
         raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
     
-    student_id = req.student_id.strip() if req.student_id and req.student_id.strip() else f"STU_{uuid.uuid4().hex[:4].upper()}"
+    req_sid = getattr(req, "student_id", None)
+    student_id = req_sid.strip() if req_sid and str(req_sid).strip() else f"STU_{uuid.uuid4().hex[:4].upper()}"
     now_str = datetime.now().isoformat()
+    inst = req.institute.strip() if req.institute else "Concept Suratgarh"
+    cls_id = req.class_id.strip() if req.class_id else "6458707881"
     
     conn = get_connection()
     c = conn.cursor()
-    c.execute("""
-    INSERT INTO students (id, name, institute, class_id, pin, is_primary, created_at)
-    VALUES (?, ?, ?, ?, ?, 0, ?)
-    """, (student_id, name, req.institute.strip() if req.institute else "Concept Suratgarh", req.class_id.strip() if req.class_id else "6458707881", pin, now_str))
-    
-    # Seed initial starter todos for this friend
-    initial_friend_todos = [
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Revise Rotational Motion: Moment of Inertia formulas", 0, "High", "Theory", now_str, None),
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Solve 15 PYQs on Mechanics & Work Power Energy", 0, "Medium", "Practice", now_str, None),
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Periodic Table trends & Chemical Bonding revision", 0, "High", "Revision", now_str, None),
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Practice GOC stability order problems", 0, "Medium", "Practice", now_str, None),
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Vector 3D: Shortest distance between skew lines", 0, "High", "Theory", now_str, None),
-        (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Definite Integrals: Kings property practice", 0, "Medium", "Practice", now_str, None),
-    ]
-    c.executemany("""
-    INSERT INTO todos (id, student_id, subject, text, completed, priority, category, created_at, completed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, initial_friend_todos)
-    
-    conn.commit()
-    c.execute("SELECT id, name, institute, class_id, is_primary, created_at FROM students WHERE id = ?", (student_id,))
-    new_student = dict(c.fetchone())
-    conn.close()
+    try:
+        c.execute("SELECT id FROM students WHERE id = ?", (student_id,))
+        existing = c.fetchone()
+        if existing:
+            c.execute("""
+            UPDATE students SET name = ?, institute = ?, class_id = ?, pin = ? WHERE id = ?
+            """, (name, inst, cls_id, pin, student_id))
+        else:
+            c.execute("""
+            INSERT INTO students (id, name, institute, class_id, pin, is_primary, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?)
+            """, (student_id, name, inst, cls_id, pin, now_str))
+            
+            # Seed initial starter todos for this friend
+            initial_friend_todos = [
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Revise Rotational Motion: Moment of Inertia formulas", 0, "High", "Theory", now_str, None),
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Physics", "Solve 15 PYQs on Mechanics & Work Power Energy", 0, "Medium", "Practice", now_str, None),
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Periodic Table trends & Chemical Bonding revision", 0, "High", "Revision", now_str, None),
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Chemistry", "Practice GOC stability order problems", 0, "Medium", "Practice", now_str, None),
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Vector 3D: Shortest distance between skew lines", 0, "High", "Theory", now_str, None),
+                (f"todo_{uuid.uuid4().hex[:8]}", student_id, "Mathematics", "Definite Integrals: Kings property practice", 0, "Medium", "Practice", now_str, None),
+            ]
+            c.executemany("""
+            INSERT INTO todos (id, student_id, subject, text, completed, priority, category, created_at, completed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, initial_friend_todos)
+            
+        conn.commit()
+        c.execute("SELECT id, name, institute, class_id, is_primary, created_at FROM students WHERE id = ?", (student_id,))
+        row = c.fetchone()
+        new_student = dict(row) if row else {"id": student_id, "name": name, "institute": inst, "class_id": cls_id, "is_primary": 0, "created_at": now_str}
+    except Exception as e:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"Database error creating profile: {str(e)}")
+    finally:
+        conn.close()
+        
     trigger_cloud_db_sync(background_tasks)
     return new_student
 
