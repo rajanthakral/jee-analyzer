@@ -351,6 +351,34 @@ export default function App() {
       if (res.ok) {
         const list = await res.json();
         setStudentsList(list);
+
+        // Auto-heal safeguard: If user's friend profile is missing after a server redeploy, re-register automatically
+        const savedProfileStr = localStorage.getItem('jee_friend_profile');
+        if (savedProfileStr) {
+          try {
+            const saved = JSON.parse(savedProfileStr);
+            const exists = list.some(s => s.id === saved.student_id);
+            if (!exists && saved.name && saved.pin) {
+              fetch('/api/students/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  student_id: saved.student_id,
+                  name: saved.name,
+                  institute: saved.institute || 'Concept Suratgarh',
+                  pin: saved.pin
+                })
+              }).then(r => r.ok ? r.json() : null).then(restored => {
+                if (restored) {
+                  setStudentsList(prev => [...prev.filter(s => s.id !== restored.id), restored]);
+                }
+              }).catch(() => {});
+            }
+          } catch (e) {
+            console.error("Auto-heal parse error:", e);
+          }
+        }
+
         return list;
       }
     } catch (err) {
@@ -454,6 +482,14 @@ export default function App() {
       setCurrentStudentId(newSid);
       localStorage.setItem('jee_student_id', newSid);
       localStorage.setItem(`jee_unlocked_${newSid}`, 'true');
+      if (newSid !== 'CON668') {
+        localStorage.setItem('jee_friend_profile', JSON.stringify({
+          student_id: newSid,
+          name: data.student.name,
+          institute: data.student.institute,
+          pin: pinInput.trim()
+        }));
+      }
       setIsUnlocked(true);
       setShowProfileModal(false);
       setPinInput('');
@@ -509,6 +545,12 @@ export default function App() {
       setCurrentStudentId(newStudent.id);
       localStorage.setItem('jee_student_id', newStudent.id);
       localStorage.setItem(`jee_unlocked_${newStudent.id}`, 'true');
+      localStorage.setItem('jee_friend_profile', JSON.stringify({
+        student_id: newStudent.id,
+        name: name,
+        institute: newFriendInstitute.trim() || 'Concept Suratgarh',
+        pin: pin
+      }));
       setIsUnlocked(true);
       setShowProfileModal(false);
       setNewFriendName('');

@@ -5,14 +5,14 @@ import uuid
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, UploadFile, File, Form, Body, Header
 from fastapi.responses import FileResponse, RedirectResponse
-from cloud_storage import is_cloud_configured, upload_pdf_to_cloud, upload_image_to_cloud
+from cloud_storage import is_cloud_configured, upload_pdf_to_cloud, upload_image_to_cloud, sync_db_to_cloud, restore_db_from_cloud
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 
-from database import init_db, get_connection, UPLOAD_DIR, RESOURCE_UPLOAD_DIR
+from database import init_db, get_connection, DB_PATH, UPLOAD_DIR, RESOURCE_UPLOAD_DIR
 from sync_service import run_teachmint_sync, get_sync_state, SYNC_STATE
 
 app = FastAPI(title="JEE Test Analyzer API")
@@ -30,8 +30,23 @@ app.add_middleware(
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(Path(__file__).parent / "uploads")), name="uploads")
 
+def trigger_cloud_db_sync(background_tasks: Optional[BackgroundTasks] = None):
+    """Asynchronously syncs SQLite DB to Cloudinary whenever data changes."""
+    if is_cloud_configured():
+        if background_tasks:
+            background_tasks.add_task(sync_db_to_cloud, DB_PATH)
+        else:
+            import threading
+            threading.Thread(target=sync_db_to_cloud, args=(DB_PATH,), daemon=True).start()
+
 @app.on_event("startup")
 def startup_event():
+    # Attempt to restore latest database from Cloudinary if configured
+    try:
+        if is_cloud_configured():
+            restore_db_from_cloud(DB_PATH)
+    except Exception as e:
+        print(f"Startup cloud restore error: {e}")
     init_db()
 
 # Helper to resolve current student ID from header or query param
@@ -149,7 +164,7 @@ def verify_pin(req: StudentLogin):
     }
 
 @app.post("/api/students/create")
-def create_student(req: StudentCreate):
+def create_student(req: StudentCreate, background_tasks: BackgroundTasks):
     name = req.name.strip()
     pin = req.pin.strip()
     if not name:
@@ -157,7 +172,7 @@ def create_student(req: StudentCreate):
     if len(pin) < 4:
         raise HTTPException(status_code=400, detail="PIN must be at least 4 digits")
     
-    student_id = f"STU_{uuid.uuid4().hex[:4].upper()}"
+    student_id = req.student_id.strip() if req.student_id and req.student_id.strip() else f"STU_{uuid.uuid4().hex[:4].upper()}"
     now_str = datetime.now().isoformat()
     
     conn = get_connection()
@@ -185,6 +200,7 @@ def create_student(req: StudentCreate):
     c.execute("SELECT id, name, institute, class_id, is_primary, created_at FROM students WHERE id = ?", (student_id,))
     new_student = dict(c.fetchone())
     conn.close()
+    trigger_cloud_db_sync(background_tasks)
     return new_student
 
 @app.put("/api/students/pin")
@@ -206,6 +222,7 @@ def update_student_pin(req: StudentPinUpdate):
     c.execute("UPDATE students SET pin = ? WHERE id = ?", (str(req.new_pin).strip(), req.student_id.strip()))
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"success": True, "message": "PIN updated successfully"}
 
 @app.get("/api/schedule")

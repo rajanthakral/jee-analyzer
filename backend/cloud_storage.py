@@ -1,10 +1,13 @@
 import os
+import sqlite3
+import urllib.request
 from pathlib import Path
 from typing import Optional, Dict, Any
 
 try:
     import cloudinary
     import cloudinary.uploader
+    import cloudinary.api
     has_cloudinary = True
 except ImportError:
     has_cloudinary = False
@@ -94,3 +97,78 @@ def upload_image_to_cloud(file_bytes_or_path, filename: str, folder: str = "jee_
     except Exception as e:
         print(f"Cloudinary image upload error: {e}")
         return None
+
+def sync_db_to_cloud(db_path: Path) -> bool:
+    """
+    Uploads the SQLite database file to Cloudinary as a raw asset.
+    Preserves all friend profiles, marks, and tests across Render restarts.
+    """
+    if not is_cloud_configured():
+        return False
+    if not db_path.exists():
+        return False
+    try:
+        configure_cloudinary()
+        print(f"[Cloudinary Sync] Uploading {db_path.name} to Cloudinary...")
+        res = cloudinary.uploader.upload(
+            str(db_path),
+            resource_type="raw",
+            public_id="jee_database/jee_tracker.db",
+            overwrite=True,
+            invalidate=True
+        )
+        print(f"[Cloudinary Sync] Database successfully synced to cloud: {res.get('secure_url')}")
+        return True
+    except Exception as e:
+        print(f"[Cloudinary Sync] DB upload failed: {e}")
+        return False
+
+def restore_db_from_cloud(db_path: Path) -> bool:
+    """
+    Downloads the latest SQLite database backup from Cloudinary on startup.
+    Validates the database before replacing local file to protect Rajan's primary profile.
+    """
+    if not is_cloud_configured():
+        return False
+    try:
+        configure_cloudinary()
+        print("[Cloudinary Restore] Checking for existing cloud database backup...")
+        try:
+            res = cloudinary.api.resource("jee_database/jee_tracker.db", resource_type="raw")
+        except Exception:
+            print("[Cloudinary Restore] No remote database backup found on Cloudinary yet.")
+            return False
+
+        cloud_url = res.get("secure_url")
+        if not cloud_url:
+            return False
+
+        temp_db = db_path.parent / "jee_tracker_downloaded.db"
+        print(f"[Cloudinary Restore] Downloading cloud database from {cloud_url}...")
+        urllib.request.urlretrieve(cloud_url, str(temp_db))
+
+        # Verify integrity of downloaded database
+        conn = sqlite3.connect(str(temp_db))
+        c = conn.cursor()
+        c.execute("SELECT id FROM students WHERE id = 'CON668'")
+        rajan = c.fetchone()
+        c.execute("SELECT count(*) FROM students")
+        total_students = c.fetchone()[0]
+        conn.close()
+
+        if not rajan:
+            print("[Cloudinary Restore] Safety check failed: Downloaded DB missing primary student CON668. Aborting restore.")
+            if temp_db.exists():
+                temp_db.unlink()
+            return False
+
+        # Replace local database with cloud database
+        if db_path.exists():
+            backup_local = db_path.parent / "jee_tracker.db.local_pre_restore"
+            db_path.replace(backup_local)
+        temp_db.replace(db_path)
+        print(f"[Cloudinary Restore] SUCCESS! Restored database with {total_students} student profiles.")
+        return True
+    except Exception as e:
+        print(f"[Cloudinary Restore] Error restoring database: {e}")
+        return False
