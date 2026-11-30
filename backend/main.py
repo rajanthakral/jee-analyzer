@@ -4,7 +4,8 @@ import asyncio
 import uuid
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, UploadFile, File, Form, Body, Header
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
+from cloud_storage import is_cloud_configured, upload_pdf_to_cloud, upload_image_to_cloud
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -507,14 +508,17 @@ async def upload_screenshot(
     file: UploadFile = File(...),
     question_id: Optional[str] = Form(None)
 ):
-    filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{file.filename}"
-    file_path = UPLOAD_DIR / filename
-    
     contents = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(contents)
-        
-    url = f"/uploads/questions/{filename}"
+    cloud_res = upload_image_to_cloud(contents, file.filename)
+    if cloud_res and cloud_res.get("url"):
+        url = cloud_res["url"]
+        filename = file.filename
+    else:
+        filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{file.filename}"
+        file_path = UPLOAD_DIR / filename
+        with open(file_path, "wb") as f:
+            f.write(contents)
+        url = f"/uploads/questions/{filename}"
     
     if question_id:
         conn = get_connection()
@@ -763,6 +767,10 @@ def get_resource_file(resource_id: str):
     raw_path = row["file_path"]
     filename = row["filename"]
     
+    # If stored in Cloudinary / cloud storage, redirect directly
+    if raw_path.startswith("http://") or raw_path.startswith("https://"):
+        return RedirectResponse(url=raw_path)
+    
     # Robust resolution across Windows, Render Linux, and relative paths
     candidates = [
         Path(raw_path),
@@ -854,6 +862,15 @@ def update_resource(resource_id: str, update: ResourceUpdate):
     conn.close()
     return updated
 
+@app.get("/api/storage-status")
+def get_storage_status():
+    cloud_ok = is_cloud_configured()
+    return {
+        "cloud_configured": cloud_ok,
+        "provider": "Cloudinary (Free 25GB Tier)" if cloud_ok else "Local Disk (Render ephemeral)",
+        "message": "Cloud storage active - all new uploads stored permanently on Cloudinary" if cloud_ok else "Cloudinary credentials not set, using local disk fallback"
+    }
+
 @app.post("/api/resources/upload")
 async def upload_resource(
     file: UploadFile = File(...),
@@ -871,26 +888,33 @@ async def upload_resource(
     elif subject.lower().startswith("math"):
         sub_clean = "Mathematics"
         
-    sub_dir = RESOURCE_UPLOAD_DIR / sub_clean
-    sub_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Save file
-    clean_fname = file.filename.replace(" ", "_")
-    target_path = sub_dir / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{clean_fname}"
     contents = await file.read()
-    with open(target_path, "wb") as f:
-        f.write(contents)
-        
     size_mb = round(len(contents) / (1024 * 1024), 2)
     
     # Calculate pages using pypdf if available
     pages = 1
     try:
         import pypdf
-        reader = pypdf.PdfReader(str(target_path))
+        import io
+        reader = pypdf.PdfReader(io.BytesIO(contents))
         pages = len(reader.pages)
     except Exception:
         pass
+        
+    # Cloudinary permanent cloud storage with local fallback
+    cloud_res = upload_pdf_to_cloud(contents, file.filename)
+    if cloud_res and cloud_res.get("url"):
+        stored_path = cloud_res["url"]
+        if cloud_res.get("pages") and cloud_res["pages"] > 1:
+            pages = cloud_res["pages"]
+    else:
+        sub_dir = RESOURCE_UPLOAD_DIR / sub_clean
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        clean_fname = file.filename.replace(" ", "_")
+        target_path = sub_dir / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{clean_fname}"
+        with open(target_path, "wb") as f:
+            f.write(contents)
+        stored_path = str(target_path)
         
     display_title = title.strip() if title and title.strip() else file.filename[:-4].replace("_", " ")
     res_id = f"res_{uuid.uuid4().hex[:12]}"
@@ -900,7 +924,7 @@ async def upload_resource(
     c.execute("""
     INSERT INTO resources (id, title, filename, file_path, subject, category, file_size_mb, total_pages, last_page, notes, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?)
-    """, (res_id, display_title, file.filename, str(target_path), sub_clean, category, size_mb, pages, datetime.now().isoformat()))
+    """, (res_id, display_title, file.filename, stored_path, sub_clean, category, size_mb, pages, datetime.now().isoformat()))
     conn.commit()
     c.execute("SELECT * FROM resources WHERE id = ?", (res_id,))
     new_res = dict(c.fetchone())
