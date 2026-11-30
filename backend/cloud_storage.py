@@ -4,23 +4,35 @@ import urllib.request
 from pathlib import Path
 from typing import Optional, Dict, Any
 
+# Pre-sanitize CLOUDINARY_URL from environment to prevent crash on import
+# (Handles user copy-pasting "CLOUDINARY_URL=cloudinary://...", quotes, or extra spaces)
+if "CLOUDINARY_URL" in os.environ and os.environ["CLOUDINARY_URL"]:
+    raw_val = os.environ["CLOUDINARY_URL"].strip().strip('"').strip("'")
+    if "cloudinary://" in raw_val:
+        os.environ["CLOUDINARY_URL"] = raw_val[raw_val.find("cloudinary://"):]
+    else:
+        # Invalid scheme or placeholder - delete to avoid crashing Cloudinary SDK on import
+        del os.environ["CLOUDINARY_URL"]
+
 try:
     import cloudinary
     import cloudinary.uploader
     import cloudinary.api
     has_cloudinary = True
-except ImportError:
+except Exception as e:
+    print(f"[Cloudinary Init Warning] Could not initialize Cloudinary: {e}")
     has_cloudinary = False
 
 def is_cloud_configured() -> bool:
     """
-    Checks if Cloudinary credentials are set in environment variables.
+    Checks if Cloudinary credentials are set and valid in environment variables.
     Supports either CLOUDINARY_URL or (CLOUDINARY_CLOUD_NAME + CLOUDINARY_API_KEY + CLOUDINARY_API_SECRET).
     """
     if not has_cloudinary:
         return False
     if os.environ.get("CLOUDINARY_URL"):
-        return True
+        url = os.environ.get("CLOUDINARY_URL", "").strip()
+        return url.startswith("cloudinary://")
     return bool(
         os.environ.get("CLOUDINARY_CLOUD_NAME") and
         os.environ.get("CLOUDINARY_API_KEY") and
@@ -31,15 +43,20 @@ def configure_cloudinary():
     """Configures Cloudinary SDK if credentials exist."""
     if not has_cloudinary:
         return
-    if os.environ.get("CLOUDINARY_URL"):
-        cloudinary.config(cloudinary_url=os.environ.get("CLOUDINARY_URL"))
-    elif is_cloud_configured():
-        cloudinary.config(
-            cloud_name=os.environ.get("CLOUDINARY_CLOUD_NAME"),
-            api_key=os.environ.get("CLOUDINARY_API_KEY"),
-            api_secret=os.environ.get("CLOUDINARY_API_SECRET"),
-            secure=True
-        )
+    try:
+        if os.environ.get("CLOUDINARY_URL"):
+            url = os.environ.get("CLOUDINARY_URL", "").strip()
+            if url.startswith("cloudinary://"):
+                cloudinary.config(cloudinary_url=url)
+        elif is_cloud_configured():
+            cloudinary.config(
+                cloud_name=os.environ.get("CLOUDINARY_CLOUD_NAME"),
+                api_key=os.environ.get("CLOUDINARY_API_KEY"),
+                api_secret=os.environ.get("CLOUDINARY_API_SECRET"),
+                secure=True
+            )
+    except Exception as e:
+        print(f"[Cloudinary Config Warning] {e}")
 
 def upload_pdf_to_cloud(file_bytes_or_path, filename: str, folder: str = "jee_resources") -> Optional[Dict[str, Any]]:
     """
