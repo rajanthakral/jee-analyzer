@@ -49,6 +49,7 @@ export default function App() {
   const [createFriendError, setCreateFriendError] = useState('');
   const [isCreatingFriend, setIsCreatingFriend] = useState(false);
   const [storageStatus, setStorageStatus] = useState(null);
+  const [isManualCloudSyncing, setIsManualCloudSyncing] = useState(false);
 
   // Change PIN modal state
   const [showChangePinModal, setShowChangePinModal] = useState(false);
@@ -339,7 +340,7 @@ export default function App() {
       }
     }, 30000);
     return () => clearInterval(interval);
-  }, [currentDateStr]);
+  }, [currentDateStr, currentStudentId]);
 
   // File upload input ref
   const fileInputRef = useRef(null);
@@ -927,6 +928,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          student_id: currentStudentId,
           tests: [recordToSave],
           questions: []
         })
@@ -1380,17 +1382,19 @@ export default function App() {
         </div>
       </header>
 
-      {/* Cloud Backup Warning Banner (only shown if Render Cloudinary credentials are missing/invalid) */}
-      {storageStatus && (!storageStatus.cloud_configured || storageStatus.last_sync_error) && (
+      {/* Cloud Backup Warning Banner (shown if Render Cloudinary credentials are missing/invalid or restore failed) */}
+      {storageStatus && (!storageStatus.cloud_configured || storageStatus.last_sync_error || (storageStatus.last_restore_ok === false && storageStatus.last_restore_error && storageStatus.last_restore_error !== 'No cloud backup found yet')) && (
         <div className="max-w-7xl mx-auto w-full px-6 pt-3">
           <div className="px-4 py-2 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                <strong>Cloud Backup OFF:</strong>{' '}
+                <strong>Cloud Backup Issue:</strong>{' '}
                 {storageStatus.last_sync_error
-                  ? `${storageStatus.last_sync_error} — Fix CLOUDINARY keys in Render Environment to keep marks saved across all devices!`
-                  : 'Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY & CLOUDINARY_API_SECRET in Render Environment.'}
+                  ? storageStatus.last_sync_error
+                  : (storageStatus.last_restore_error && storageStatus.last_restore_error !== 'No cloud backup found yet')
+                    ? `Restore failed (${storageStatus.last_restore_error})`
+                    : 'Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY & CLOUDINARY_API_SECRET in Render Environment.'}
               </span>
             </div>
             <span className="text-[10px] text-emerald-300 font-medium bg-emerald-950/50 border border-emerald-500/30 px-2 py-0.5 rounded-full">
@@ -4227,28 +4231,66 @@ export default function App() {
             )}
 
             {/* Cloud Storage & Auto-Backup Status Footer */}
-            {storageStatus && (
-              <div className={`mt-4 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
-                storageStatus.cloud_configured && storageStatus.last_sync_ok !== false
-                  ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
-                  : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
-              }`}>
-                <div className="flex items-center gap-1.5 truncate">
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${
-                    storageStatus.cloud_configured && storageStatus.last_sync_ok !== false
-                      ? 'bg-emerald-400 animate-pulse'
-                      : 'bg-amber-400'
-                  }`} />
-                  <span className="truncate font-medium">
-                    {storageStatus.cloud_configured
-                      ? (storageStatus.last_sync_error
-                          ? `Cloud Sync Error: ${storageStatus.last_sync_error}`
-                          : `Cloud Backup Active (${storageStatus.cloud_name || 'Cloudinary'})`)
-                      : 'Cloud Backup OFF (Set CLOUDINARY_URL in Render)'}
-                  </span>
+            {storageStatus && (() => {
+              const hasRestoreErr = storageStatus.last_restore_ok === false && storageStatus.last_restore_error && storageStatus.last_restore_error !== 'No cloud backup found yet';
+              const isHealthy = storageStatus.cloud_configured && storageStatus.last_sync_ok !== false && !storageStatus.last_sync_error && !hasRestoreErr;
+              return (
+                <div className={`mt-4 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                  isHealthy
+                    ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
+                }`}>
+                  <div className="flex flex-col min-w-0">
+                    <div className="flex items-center gap-1.5 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${
+                        isHealthy ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      }`} />
+                      <span className="truncate font-medium">
+                        {storageStatus.cloud_configured
+                          ? (storageStatus.last_sync_error
+                              ? `Cloud Sync Error: ${storageStatus.last_sync_error}`
+                              : hasRestoreErr
+                                ? `Cloud Restore Error: ${storageStatus.last_restore_error}`
+                                : `Cloud Backup Active (${storageStatus.cloud_name || 'Cloudinary'})`)
+                          : 'Cloud Backup OFF (Set CLOUDINARY_URL in Render)'}
+                      </span>
+                    </div>
+                    {storageStatus.cloud_configured && (
+                      <span className="text-[10px] text-slate-400 pl-3.5 truncate">
+                        {storageStatus.last_sync_ok
+                          ? `Synced ${storageStatus.synced_students ?? ''} profiles, ${storageStatus.synced_tests ?? ''} tests`
+                          : storageStatus.last_restore_ok
+                            ? `Restored ${storageStatus.restored_students_count} profiles from cloud`
+                            : 'Waiting for first cloud sync'}
+                      </span>
+                    )}
+                  </div>
+                  {storageStatus.cloud_configured && (
+                    <button
+                      type="button"
+                      disabled={isManualCloudSyncing}
+                      onClick={async () => {
+                        setIsManualCloudSyncing(true);
+                        try {
+                          const r = await fetch('/api/storage-sync', { method: 'POST' });
+                          if (r.ok) {
+                            const updated = await r.json();
+                            setStorageStatus(prev => ({ ...prev, ...updated }));
+                          }
+                        } catch (e) {
+                          console.error('Manual cloud sync error:', e);
+                        } finally {
+                          setIsManualCloudSyncing(false);
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-semibold shrink-0 cursor-pointer border border-slate-700 disabled:opacity-50"
+                    >
+                      {isManualCloudSyncing ? 'Syncing...' : 'Sync Now'}
+                    </button>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       )}

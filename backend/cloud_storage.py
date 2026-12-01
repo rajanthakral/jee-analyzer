@@ -19,6 +19,7 @@ try:
     import cloudinary
     import cloudinary.uploader
     import cloudinary.api
+    import cloudinary.utils
     has_cloudinary = True
 except Exception as e:
     print(f"[Cloudinary Init Warning] Could not initialize Cloudinary: {e}")
@@ -196,6 +197,16 @@ def sync_db_to_cloud(db_path: Path) -> bool:
             SYNC_STATUS["last_sync_ok"] = True
             SYNC_STATUS["last_sync_time"] = datetime.now().isoformat()
             SYNC_STATUS["last_sync_error"] = None
+            try:
+                s_conn = sqlite3.connect(str(snapshot_path))
+                s_cur = s_conn.cursor()
+                s_cur.execute("SELECT count(*) FROM students")
+                SYNC_STATUS["synced_students"] = s_cur.fetchone()[0]
+                s_cur.execute("SELECT count(*) FROM tests")
+                SYNC_STATUS["synced_tests"] = s_cur.fetchone()[0]
+                s_conn.close()
+            except Exception:
+                pass
             print(f"[Cloudinary Sync] Database synced to cloud: {res.get('secure_url')}")
             return True
         except Exception as e:
@@ -233,10 +244,12 @@ def restore_db_from_cloud(db_path: Path) -> bool:
         configure_cloudinary()
         print("[Cloudinary Restore] Checking for existing cloud database backup...")
         res = None
+        found_pid = None
         for pid in (CLOUD_DB_PUBLIC_ID, LEGACY_CLOUD_DB_PUBLIC_ID):
             try:
                 res = cloudinary.api.resource(pid, resource_type="raw")
                 if res and res.get("secure_url"):
+                    found_pid = pid
                     break
             except Exception:
                 res = None
@@ -250,7 +263,17 @@ def restore_db_from_cloud(db_path: Path) -> bool:
         cloud_url = res.get("secure_url")
         temp_db = db_path.parent / "jee_tracker_downloaded.db"
         print(f"[Cloudinary Restore] Downloading cloud database from {cloud_url}...")
-        _download_file(cloud_url, temp_db)
+        try:
+            _download_file(cloud_url, temp_db)
+        except Exception as dl_err:
+            print(f"[Cloudinary Restore] Public URL download failed ({dl_err}), trying signed API download...")
+            signed_url = cloudinary.utils.private_download_url(
+                found_pid,
+                None,
+                resource_type="raw",
+                type="upload"
+            )
+            _download_file(signed_url, temp_db)
 
         # Verify integrity of downloaded database
         conn = sqlite3.connect(str(temp_db))
