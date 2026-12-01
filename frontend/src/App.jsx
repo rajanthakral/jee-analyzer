@@ -48,6 +48,7 @@ export default function App() {
   const [newFriendConfirmPin, setNewFriendConfirmPin] = useState('');
   const [createFriendError, setCreateFriendError] = useState('');
   const [isCreatingFriend, setIsCreatingFriend] = useState(false);
+  const [storageStatus, setStorageStatus] = useState(null);
 
   // Change PIN modal state
   const [showChangePinModal, setShowChangePinModal] = useState(false);
@@ -344,42 +345,81 @@ export default function App() {
   const fileInputRef = useRef(null);
   const [uploadingForQ, setUploadingForQ] = useState(null);
 
+  const saveFriendProfileToLocalCache = (stuObj) => {
+    if (!stuObj || !stuObj.student_id || stuObj.student_id === 'CON668') return;
+    try {
+      localStorage.setItem('jee_friend_profile', JSON.stringify(stuObj));
+      const rawMap = localStorage.getItem('jee_friend_profiles');
+      const map = rawMap ? JSON.parse(rawMap) : {};
+      map[stuObj.student_id] = stuObj;
+      localStorage.setItem('jee_friend_profiles', JSON.stringify(map));
+    } catch (e) {
+      console.error("Failed to save friend profile cache:", e);
+    }
+  };
+
+  const ensureFriendProfilesSynced = async (serverList) => {
+    let updatedList = Array.isArray(serverList) ? [...serverList] : [];
+    const candidates = [];
+    try {
+      const rawMap = localStorage.getItem('jee_friend_profiles');
+      if (rawMap) {
+        Object.values(JSON.parse(rawMap)).forEach(p => {
+          if (p && p.student_id && p.name && p.pin) candidates.push(p);
+        });
+      }
+      const singleStr = localStorage.getItem('jee_friend_profile');
+      if (singleStr) {
+        const single = JSON.parse(singleStr);
+        if (single && single.student_id && single.name && single.pin && !candidates.some(c => c.student_id === single.student_id)) {
+          candidates.push(single);
+        }
+      }
+    } catch (e) {
+      console.error("Auto-heal parse error:", e);
+    }
+
+    for (const saved of candidates) {
+      const exists = updatedList.some(s => s.id === saved.student_id);
+      if (!exists) {
+        try {
+          const res = await fetch('/api/students/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              student_id: saved.student_id,
+              name: saved.name,
+              institute: saved.institute || 'Concept Suratgarh',
+              pin: saved.pin
+            })
+          });
+          if (res.ok) {
+            const restored = await res.json();
+            updatedList = [...updatedList.filter(s => s.id !== restored.id), restored];
+          }
+        } catch (e) {
+          console.error("Failed to auto-heal friend profile:", saved.student_id, e);
+        }
+      }
+    }
+    return updatedList;
+  };
+
   // Fetch students list
   const loadStudentsList = async () => {
     try {
-      const res = await fetch('/api/students');
+      const [res, storRes] = await Promise.all([
+        fetch('/api/students'),
+        fetch('/api/storage-status').catch(() => null)
+      ]);
+      if (storRes && storRes.ok) {
+        setStorageStatus(await storRes.json());
+      }
       if (res.ok) {
         const list = await res.json();
-        setStudentsList(list);
-
-        // Auto-heal safeguard: If user's friend profile is missing after a server redeploy, re-register automatically
-        const savedProfileStr = localStorage.getItem('jee_friend_profile');
-        if (savedProfileStr) {
-          try {
-            const saved = JSON.parse(savedProfileStr);
-            const exists = list.some(s => s.id === saved.student_id);
-            if (!exists && saved.name && saved.pin) {
-              fetch('/api/students/create', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  student_id: saved.student_id,
-                  name: saved.name,
-                  institute: saved.institute || 'Concept Suratgarh',
-                  pin: saved.pin
-                })
-              }).then(r => r.ok ? r.json() : null).then(restored => {
-                if (restored) {
-                  setStudentsList(prev => [...prev.filter(s => s.id !== restored.id), restored]);
-                }
-              }).catch(() => {});
-            }
-          } catch (e) {
-            console.error("Auto-heal parse error:", e);
-          }
-        }
-
-        return list;
+        const syncedList = await ensureFriendProfilesSynced(list);
+        setStudentsList(syncedList);
+        return syncedList;
       }
     } catch (err) {
       console.error("Failed to load students list:", err);
@@ -393,7 +433,18 @@ export default function App() {
     const authHeaders = { 'X-Student-Id': sid };
     try {
       setLoading(true);
-      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes, studentsRes] = await Promise.all([
+      // First ensure any local friend profiles are synced/healed on server before loading profile & stats
+      const [studentsRawRes, storageRawRes] = await Promise.all([
+        fetch('/api/students').then(r => r.json()).catch(() => []),
+        fetch('/api/storage-status').then(r => r.json()).catch(() => null)
+      ]);
+      if (storageRawRes) {
+        setStorageStatus(storageRawRes);
+      }
+      const syncedStudents = await ensureFriendProfilesSynced(studentsRawRes);
+      setStudentsList(syncedStudents);
+
+      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes] = await Promise.all([
         fetch('/api/stats', { headers: authHeaders }).then(r => r.json()),
         fetch('/api/tests', { headers: authHeaders }).then(r => r.json()),
         fetch('/api/questions', { headers: authHeaders }).then(r => r.json()),
@@ -402,8 +453,7 @@ export default function App() {
         apiFetch('/api/todos', { headers: authHeaders }).then(r => r.json()).catch(() => []),
         apiFetch('/api/profile', { headers: authHeaders }).then(r => r.json()).catch(() => null),
         fetch('/api/resources').then(r => r.json()).catch(() => []),
-        fetch('/api/study-stats', { headers: authHeaders }).then(r => r.json()).catch(() => null),
-        fetch('/api/students').then(r => r.json()).catch(() => [])
+        fetch('/api/study-stats', { headers: authHeaders }).then(r => r.json()).catch(() => null)
       ]);
 
       setStats(statsRes);
@@ -412,9 +462,6 @@ export default function App() {
       setSchedule(scheduleRes);
       setTodos(Array.isArray(todosRes) ? todosRes : []);
       setResources(Array.isArray(resourcesRes) ? resourcesRes : []);
-      if (Array.isArray(studentsRes)) {
-        setStudentsList(studentsRes);
-      }
       if (studyStatsRes) {
         setStudyStats(studyStatsRes);
         if (studyStatsRes.today_seconds && studyStatsRes.today_seconds > todayStudySeconds) {
@@ -483,12 +530,12 @@ export default function App() {
       localStorage.setItem('jee_student_id', newSid);
       localStorage.setItem(`jee_unlocked_${newSid}`, 'true');
       if (newSid !== 'CON668') {
-        localStorage.setItem('jee_friend_profile', JSON.stringify({
+        saveFriendProfileToLocalCache({
           student_id: newSid,
           name: data.student.name,
           institute: data.student.institute,
           pin: pinInput.trim()
-        }));
+        });
       }
       setIsUnlocked(true);
       setShowProfileModal(false);
@@ -545,12 +592,12 @@ export default function App() {
       setCurrentStudentId(newStudent.id);
       localStorage.setItem('jee_student_id', newStudent.id);
       localStorage.setItem(`jee_unlocked_${newStudent.id}`, 'true');
-      localStorage.setItem('jee_friend_profile', JSON.stringify({
+      saveFriendProfileToLocalCache({
         student_id: newStudent.id,
         name: name,
         institute: newFriendInstitute.trim() || 'Concept Suratgarh',
         pin: pin
-      }));
+      });
       setIsUnlocked(true);
       setShowProfileModal(false);
       setNewFriendName('');
@@ -601,6 +648,14 @@ export default function App() {
       }
 
       setChangePinSuccess('PIN updated successfully!');
+      if (currentStudentId !== 'CON668') {
+        saveFriendProfileToLocalCache({
+          student_id: currentStudentId,
+          name: profile.student_name,
+          institute: profile.institute,
+          pin: newPinInput.trim()
+        });
+      }
       setTimeout(() => {
         setShowChangePinModal(false);
         setOldPinInput('');
@@ -4079,6 +4134,30 @@ export default function App() {
                   )}
                 </button>
               </form>
+            )}
+
+            {/* Cloud Storage & Auto-Backup Status Footer */}
+            {storageStatus && (
+              <div className={`mt-4 px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                storageStatus.cloud_configured && storageStatus.last_sync_ok !== false
+                  ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
+              }`}>
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${
+                    storageStatus.cloud_configured && storageStatus.last_sync_ok !== false
+                      ? 'bg-emerald-400 animate-pulse'
+                      : 'bg-amber-400'
+                  }`} />
+                  <span className="truncate font-medium">
+                    {storageStatus.cloud_configured
+                      ? (storageStatus.last_sync_error
+                          ? `Cloud Sync Error: ${storageStatus.last_sync_error}`
+                          : `Cloud Backup Active (${storageStatus.cloud_name || 'Cloudinary'})`)
+                      : 'Cloud Backup OFF (Set CLOUDINARY_URL in Render)'}
+                  </span>
+                </div>
+              </div>
             )}
           </div>
         </div>

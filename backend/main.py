@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, UploadFile, File, Form, Body, Header
 from fastapi.responses import FileResponse, RedirectResponse
-from cloud_storage import is_cloud_configured, upload_pdf_to_cloud, upload_image_to_cloud, sync_db_to_cloud, restore_db_from_cloud
+from cloud_storage import is_cloud_configured, upload_pdf_to_cloud, upload_image_to_cloud, sync_db_to_cloud, restore_db_from_cloud, get_sync_status as get_cloud_sync_status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -219,11 +219,13 @@ def create_student(req: StudentCreate, background_tasks: BackgroundTasks):
     finally:
         conn.close()
         
-    trigger_cloud_db_sync(background_tasks)
+    # Immediately sync database to cloud so the new friend profile survives server restarts
+    cloud_synced = sync_db_to_cloud(DB_PATH) if is_cloud_configured() else False
+    new_student["cloud_synced"] = cloud_synced
     return new_student
 
 @app.put("/api/students/pin")
-def update_student_pin(req: StudentPinUpdate):
+def update_student_pin(req: StudentPinUpdate, background_tasks: BackgroundTasks):
     conn = get_connection()
     c = conn.cursor()
     c.execute("SELECT pin FROM students WHERE id = ?", (req.student_id.strip(),))
@@ -241,7 +243,7 @@ def update_student_pin(req: StudentPinUpdate):
     c.execute("UPDATE students SET pin = ? WHERE id = ?", (str(req.new_pin).strip(), req.student_id.strip()))
     conn.commit()
     conn.close()
-    trigger_cloud_db_sync()
+    trigger_cloud_db_sync(background_tasks)
     return {"success": True, "message": "PIN updated successfully"}
 
 @app.get("/api/schedule")
@@ -497,6 +499,7 @@ def ingest_real_data(
         
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"success": True, "tests_updated": len(payload.tests), "questions_updated": len(payload.questions)}
 
 @app.patch("/api/questions/{question_id}")
@@ -537,6 +540,7 @@ def update_question(question_id: str, update: QuestionUpdate):
         
     d = dict(row)
     d["options"] = json.loads(d["options_json"]) if d["options_json"] else []
+    trigger_cloud_db_sync()
     return d
 
 @app.post("/api/upload-screenshot")
@@ -562,6 +566,7 @@ async def upload_screenshot(
         c.execute("UPDATE questions SET screenshot_url = ? WHERE id = ?", (url, question_id))
         conn.commit()
         conn.close()
+        trigger_cloud_db_sync()
         
     return {"url": url, "filename": filename, "message": "Screenshot uploaded successfully"}
 
@@ -628,6 +633,7 @@ def create_todo(
     c.execute("SELECT * FROM todos WHERE id = ?", (todo_id,))
     row = dict(c.fetchone())
     conn.close()
+    trigger_cloud_db_sync()
     return row
 
 @app.put("/api/todos/{todo_id}")
@@ -689,6 +695,7 @@ def update_todo(todo_id: str, update: TodoUpdate):
     c.execute("SELECT * FROM todos WHERE id = ?", (todo_id,))
     updated = dict(c.fetchone())
     conn.close()
+    trigger_cloud_db_sync()
     return updated
 
 @app.delete("/api/todos/{todo_id}")
@@ -703,6 +710,7 @@ def delete_todo(todo_id: str):
     c.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"status": "deleted", "id": todo_id}
 
 # --- Profile Endpoints ---
@@ -756,6 +764,7 @@ def update_profile(
         params.append(sid)
         c.execute(f"UPDATE students SET {', '.join(fields)} WHERE id = ?", params)
         conn.commit()
+        trigger_cloud_db_sync()
     conn.close()
     return get_profile(x_student_id=sid)
 
@@ -859,6 +868,7 @@ def update_resource_progress(resource_id: str, update: ResourceProgressUpdate):
     c.execute("SELECT * FROM resources WHERE id = ?", (resource_id,))
     updated = dict(c.fetchone())
     conn.close()
+    trigger_cloud_db_sync()
     return updated
 
 @app.put("/api/resources/{resource_id}")
@@ -896,16 +906,26 @@ def update_resource(resource_id: str, update: ResourceUpdate):
     c.execute("SELECT * FROM resources WHERE id = ?", (resource_id,))
     updated = dict(c.fetchone())
     conn.close()
+    if fields:
+        trigger_cloud_db_sync()
     return updated
 
 @app.get("/api/storage-status")
 def get_storage_status():
-    cloud_ok = is_cloud_configured()
+    cloud_status = get_cloud_sync_status()
+    cloud_ok = cloud_status.get("cloud_configured", False)
     return {
-        "cloud_configured": cloud_ok,
+        **cloud_status,
         "provider": "Cloudinary (Free 25GB Tier)" if cloud_ok else "Local Disk (Render ephemeral)",
-        "message": "Cloud storage active - all new uploads stored permanently on Cloudinary" if cloud_ok else "Cloudinary credentials not set, using local disk fallback"
+        "message": "Cloud storage active - profiles, marks & uploads persist across restarts" if cloud_ok else "CLOUDINARY_URL not set or invalid on server — data resets on Render sleep!"
     }
+
+@app.post("/api/storage-sync")
+def trigger_manual_cloud_sync():
+    if not is_cloud_configured():
+        return {"success": False, "message": "Cloudinary credentials not configured on server"}
+    ok = sync_db_to_cloud(DB_PATH)
+    return {"success": ok, **get_cloud_sync_status()}
 
 @app.post("/api/resources/upload")
 async def upload_resource(
@@ -965,6 +985,7 @@ async def upload_resource(
     c.execute("SELECT * FROM resources WHERE id = ?", (res_id,))
     new_res = dict(c.fetchone())
     conn.close()
+    trigger_cloud_db_sync()
     return new_res
 
 @app.delete("/api/resources/{resource_id}")
@@ -988,6 +1009,7 @@ def delete_resource(resource_id: str):
     c.execute("DELETE FROM resources WHERE id = ?", (resource_id,))
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"status": "deleted", "id": resource_id}
 
 # --- Daily Study Hours, Analytics & Streaks ---
@@ -1066,6 +1088,7 @@ def sync_study_log(
         
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"status": "ok", "date": req.date}
 
 @app.post("/api/study-stats/log-offline")
@@ -1097,6 +1120,7 @@ def log_offline_study(
         
     conn.commit()
     conn.close()
+    trigger_cloud_db_sync()
     return {"status": "ok", "date": target_date, "added_seconds": add_sec}
 
 @app.put("/api/study-stats/goal")
@@ -1112,8 +1136,7 @@ def set_study_goal(
     c.execute("UPDATE study_logs SET goal_seconds = ? WHERE student_id = ? AND date >= ?", (new_goal_sec, sid, today_str))
     conn.commit()
     conn.close()
-    return {"status": "ok", "goal_seconds": new_goal_sec, "goal_hours": req.goal_hours}
-    conn.close()
+    trigger_cloud_db_sync()
     return {"status": "ok", "goal_seconds": new_goal_sec, "goal_hours": req.goal_hours}
 
 # --- Serve Prebuilt React Frontend ---
