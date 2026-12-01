@@ -499,8 +499,15 @@ def ingest_real_data(
         
     conn.commit()
     conn.close()
-    trigger_cloud_db_sync()
-    return {"success": True, "tests_updated": len(payload.tests), "questions_updated": len(payload.questions)}
+    cloud_synced = sync_db_to_cloud(DB_PATH) if is_cloud_configured() else False
+    cloud_err = get_cloud_sync_status().get("last_sync_error")
+    return {
+        "success": True,
+        "tests_updated": len(payload.tests),
+        "questions_updated": len(payload.questions),
+        "cloud_synced": cloud_synced,
+        "cloud_error": cloud_err,
+    }
 
 @app.patch("/api/questions/{question_id}")
 def update_question(question_id: str, update: QuestionUpdate):

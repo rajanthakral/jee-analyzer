@@ -427,6 +427,66 @@ export default function App() {
     return [];
   };
 
+  const saveStudentTestToLocalBackup = (sid, record) => {
+    if (!sid || !record || !record.id) return;
+    try {
+      const key = `jee_tests_backup_${sid}`;
+      const raw = localStorage.getItem(key);
+      const map = raw ? JSON.parse(raw) : {};
+      map[record.id] = { ...record, _saved_at: Date.now() };
+      localStorage.setItem(key, JSON.stringify(map));
+    } catch (e) {
+      console.error("Failed to backup test marks locally:", e);
+    }
+  };
+
+  const ensureStudentTestsSynced = async (sid, serverTests, storageInfo) => {
+    try {
+      const key = `jee_tests_backup_${sid}`;
+      const raw = localStorage.getItem(key);
+      if (!raw) return false;
+      const backupMap = JSON.parse(raw);
+      const backedUpList = Object.values(backupMap);
+      if (!backedUpList.length) return false;
+
+      const serverMap = {};
+      (Array.isArray(serverTests) ? serverTests : []).forEach(t => {
+        if (t && t.id) serverMap[t.id] = t;
+      });
+
+      const cloudDown = !storageInfo?.cloud_configured || !!storageInfo?.last_sync_error || storageInfo?.last_restore_ok === false;
+      const toRestore = backedUpList.filter(b => {
+        const srv = serverMap[b.id];
+        if (!srv) return true;
+        if (cloudDown) {
+          return (
+            Number(srv.marks_obtained || 0) !== Number(b.marks_obtained || 0) ||
+            Number(srv.physics_marks || 0) !== Number(b.physics_marks || 0) ||
+            Number(srv.chemistry_marks || 0) !== Number(b.chemistry_marks || 0) ||
+            Number(srv.maths_marks || 0) !== Number(b.maths_marks || 0) ||
+            String(srv.status || '') !== String(b.status || '')
+          );
+        }
+        return false;
+      });
+
+      if (toRestore.length === 0) return false;
+
+      const res = await fetch('/api/ingest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Student-Id': sid
+        },
+        body: JSON.stringify({ tests: toRestore, questions: [] })
+      });
+      return res.ok;
+    } catch (e) {
+      console.error("Failed to auto-restore tests from local backup:", e);
+      return false;
+    }
+  };
+
   // Fetch initial data
   const fetchData = async (targetStudentId) => {
     const sid = targetStudentId || currentStudentId;
@@ -444,9 +504,13 @@ export default function App() {
       const syncedStudents = await ensureFriendProfilesSynced(studentsRawRes);
       setStudentsList(syncedStudents);
 
+      // Check tests and auto-restore any locally backed-up marks missing due to Render sleep
+      const initialTestsRes = await fetch('/api/tests', { headers: authHeaders }).then(r => r.json()).catch(() => []);
+      const restoredTests = await ensureStudentTestsSynced(sid, initialTestsRes, storageRawRes);
+
       const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes] = await Promise.all([
         fetch('/api/stats', { headers: authHeaders }).then(r => r.json()),
-        fetch('/api/tests', { headers: authHeaders }).then(r => r.json()),
+        restoredTests ? fetch('/api/tests', { headers: authHeaders }).then(r => r.json()) : Promise.resolve(initialTestsRes),
         fetch('/api/questions', { headers: authHeaders }).then(r => r.json()),
         fetch('/api/schedule', { headers: authHeaders }).then(r => r.json()),
         fetch('/api/sync/status').then(r => r.json()),
@@ -871,6 +935,12 @@ export default function App() {
       if (!res.ok) {
         const errorText = await res.text();
         throw new Error(errorText || `Server returned error (${res.status})`);
+      }
+
+      saveStudentTestToLocalBackup(currentStudentId, recordToSave);
+      const ingestResult = await res.json().catch(() => null);
+      if (ingestResult && ingestResult.cloud_error) {
+        setStorageStatus(prev => prev ? { ...prev, last_sync_ok: false, last_sync_error: ingestResult.cloud_error } : prev);
       }
 
       setEditingTest(null);
@@ -1309,6 +1379,26 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Cloud Backup Warning Banner (only shown if Render Cloudinary credentials are missing/invalid) */}
+      {storageStatus && (!storageStatus.cloud_configured || storageStatus.last_sync_error) && (
+        <div className="max-w-7xl mx-auto w-full px-6 pt-3">
+          <div className="px-4 py-2 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>Cloud Backup OFF:</strong>{' '}
+                {storageStatus.last_sync_error
+                  ? `${storageStatus.last_sync_error} — Fix CLOUDINARY keys in Render Environment to keep marks saved across all devices!`
+                  : 'Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY & CLOUDINARY_API_SECRET in Render Environment.'}
+              </span>
+            </div>
+            <span className="text-[10px] text-emerald-300 font-medium bg-emerald-950/50 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+              Device Auto-Backup Active
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* NAVIGATION TABS */}
       <div className="max-w-7xl mx-auto w-full px-6 pt-5">
