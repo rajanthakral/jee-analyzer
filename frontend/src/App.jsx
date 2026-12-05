@@ -11,7 +11,7 @@ import {
   CalendarDays, CheckCircle, ArrowRight, Edit3, Edit2, Save, Code,
   Trash2, Plus, ListTodo, X, Play, Pause, RotateCcw, Timer, Bell,
   ChevronLeft, FileText, FolderOpen, UploadCloud, Bookmark, Settings,
-  User, Lock, Key, LogIn, UserPlus, LogOut, Shield
+  User, Lock, Key, LogIn, UserPlus, LogOut, Shield, EyeOff, Copy
 } from 'lucide-react';
 
 import MathText from './components/MathText';
@@ -50,6 +50,25 @@ export default function App() {
   const [isCreatingFriend, setIsCreatingFriend] = useState(false);
   const [storageStatus, setStorageStatus] = useState(null);
   const [isManualCloudSyncing, setIsManualCloudSyncing] = useState(false);
+
+  // Admin Vault States (Strictly for Rajan / CON668)
+  const [adminVerifiedPin, setAdminVerifiedPin] = useState(() => {
+    try {
+      return sessionStorage.getItem('jee_admin_pin_session') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminStudents, setAdminStudents] = useState([]);
+  const [adminCloudStatus, setAdminCloudStatus] = useState(null);
+  const [adminError, setAdminError] = useState('');
+  const [isAdminLoading, setIsAdminLoading] = useState(false);
+  const [showAllAdminPins, setShowAllAdminPins] = useState(false);
+  const [revealedPinsMap, setRevealedPinsMap] = useState({});
+  const [editingStudentPinId, setEditingStudentPinId] = useState(null);
+  const [editingStudentNewPin, setEditingStudentNewPin] = useState('');
+  const [copiedPinId, setCopiedPinId] = useState(null);
 
   // Change PIN modal state
   const [showChangePinModal, setShowChangePinModal] = useState(false);
@@ -553,8 +572,103 @@ export default function App() {
   }, []);
 
   // --- Student Profile & PIN Security Handlers ---
+  const loadAdminStudents = async (pinOverride) => {
+    if (currentStudentId !== 'CON668') return;
+    const pinToUse = (pinOverride !== undefined ? pinOverride : (adminVerifiedPin || adminPinInput)).trim();
+    if (!pinToUse) {
+      setAdminError('Please enter Rajan\'s Admin PIN');
+      return;
+    }
+    setIsAdminLoading(true);
+    setAdminError('');
+    try {
+      const res = await fetch('/api/admin/students', {
+        headers: {
+          'X-Student-Id': 'CON668',
+          'X-Admin-Pin': pinToUse
+        }
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setAdminError(err.detail || 'Admin verification failed');
+        if (res.status === 401 || res.status === 403) {
+          setAdminVerifiedPin('');
+          try { sessionStorage.removeItem('jee_admin_pin_session'); } catch {}
+        }
+        return;
+      }
+      const data = await res.json();
+      setAdminStudents(Array.isArray(data.students) ? data.students : []);
+      if (data.cloud_status) setAdminCloudStatus(data.cloud_status);
+      setAdminVerifiedPin(pinToUse);
+      setAdminPinInput('');
+      try { sessionStorage.setItem('jee_admin_pin_session', pinToUse); } catch {}
+    } catch (err) {
+      setAdminError('Connection error loading Admin Vault');
+    } finally {
+      setIsAdminLoading(false);
+    }
+  };
+
+  const handleAdminResetStudentPin = async (studentId) => {
+    const newPin = editingStudentNewPin.trim();
+    if (newPin.length < 4) {
+      alert('PIN must be at least 4 digits');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/admin/students/${studentId}/pin`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Student-Id': 'CON668',
+          'X-Admin-Pin': adminVerifiedPin
+        },
+        body: JSON.stringify({ new_pin: newPin })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Failed to update PIN');
+        return;
+      }
+      setEditingStudentPinId(null);
+      setEditingStudentNewPin('');
+      await loadAdminStudents(adminVerifiedPin);
+    } catch (err) {
+      alert('Error updating PIN');
+    }
+  };
+
+  const handleAdminDeleteStudent = async (studentId, studentName) => {
+    if (studentId === 'CON668') return;
+    if (!window.confirm(`Delete profile "${studentName}" (${studentId}) and all their test records permanently?`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/admin/students/${studentId}`, {
+        method: 'DELETE',
+        headers: {
+          'X-Student-Id': 'CON668',
+          'X-Admin-Pin': adminVerifiedPin
+        }
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Failed to delete student');
+        return;
+      }
+      await Promise.all([loadAdminStudents(adminVerifiedPin), loadStudentsList()]);
+    } catch (err) {
+      alert('Error deleting student');
+    }
+  };
+
   const handleLockProfile = () => {
     localStorage.removeItem(`jee_unlocked_${currentStudentId}`);
+    try { sessionStorage.removeItem('jee_admin_pin_session'); } catch {}
+    setAdminVerifiedPin('');
+    setAdminStudents([]);
+    if (activeTab === 'admin') setActiveTab('scoreboard');
     setIsUnlocked(false);
     loadStudentsList();
     setShowProfileModal(true);
@@ -595,12 +709,20 @@ export default function App() {
       localStorage.setItem('jee_student_id', newSid);
       localStorage.setItem(`jee_unlocked_${newSid}`, 'true');
       if (newSid !== 'CON668') {
+        try { sessionStorage.removeItem('jee_admin_pin_session'); } catch {}
+        setAdminVerifiedPin('');
+        setAdminStudents([]);
+        if (activeTab === 'admin') setActiveTab('scoreboard');
         saveFriendProfileToLocalCache({
           student_id: newSid,
           name: data.student.name,
           institute: data.student.institute,
           pin: pinInput.trim()
         });
+      } else {
+        const enteredPin = pinInput.trim();
+        setAdminVerifiedPin(enteredPin);
+        try { sessionStorage.setItem('jee_admin_pin_session', enteredPin); } catch {}
       }
       setIsUnlocked(true);
       setShowProfileModal(false);
@@ -663,6 +785,10 @@ export default function App() {
         institute: newFriendInstitute.trim() || 'Concept Suratgarh',
         pin: pin
       });
+      try { sessionStorage.removeItem('jee_admin_pin_session'); } catch {}
+      setAdminVerifiedPin('');
+      setAdminStudents([]);
+      if (activeTab === 'admin') setActiveTab('scoreboard');
       setIsUnlocked(true);
       setShowProfileModal(false);
       setNewFriendName('');
@@ -713,7 +839,11 @@ export default function App() {
       }
 
       setChangePinSuccess('PIN updated successfully!');
-      if (currentStudentId !== 'CON668') {
+      if (currentStudentId === 'CON668') {
+        const updatedPin = newPinInput.trim();
+        setAdminVerifiedPin(updatedPin);
+        try { sessionStorage.setItem('jee_admin_pin_session', updatedPin); } catch {}
+      } else {
         saveFriendProfileToLocalCache({
           student_id: currentStudentId,
           name: profile.student_name,
@@ -1469,6 +1599,29 @@ export default function App() {
                 {resources.length} PDFs
               </span>
             </button>
+
+            {/* Tab 5: Admin Vault (Strictly Visible Only for Rajan CON668) */}
+            {currentStudentId === 'CON668' && (
+              <button
+                onClick={() => {
+                  setActiveTab('admin');
+                  if (adminVerifiedPin) {
+                    loadAdminStudents(adminVerifiedPin);
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer relative ${
+                  activeTab === 'admin'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/60 shadow-sm shadow-amber-500/20'
+                    : 'text-amber-300/80 hover:text-amber-200 hover:bg-amber-950/30 border border-amber-500/20'
+                }`}
+              >
+                <Shield className="w-4 h-4 text-amber-400" />
+                <span>Admin Vault</span>
+                <span className="px-1.5 py-0.2 text-[9px] bg-amber-500/25 text-amber-300 border border-amber-500/40 rounded-full font-mono font-bold">
+                  PINs
+                </span>
+              </button>
+            )}
 
           </div>
 
@@ -2889,7 +3042,7 @@ export default function App() {
             </div>
 
           </div>
-        ) : (
+        ) : activeTab === 'resources' ? (
           /* ================= TAB 4: CHALLENGES & STUDY VAULT ================= */
           <div className="space-y-6">
             
@@ -3196,7 +3349,283 @@ export default function App() {
             })()}
 
           </div>
-        )}
+        ) : activeTab === 'admin' && currentStudentId === 'CON668' ? (
+          /* ================= TAB 5: RAJAN ADMIN VAULT (ONLY CON668) ================= */
+          <div className="space-y-6">
+            {/* Admin Header */}
+            <div className="bg-gradient-to-r from-amber-950/40 via-slate-900/70 to-rose-950/30 border border-amber-500/30 rounded-2xl p-5 backdrop-blur-sm shadow-xl flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center">
+                    <Shield className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-white flex items-center gap-2">
+                      Rajan Admin Control Vault
+                      <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-full">
+                        CON668 ONLY
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      View all student accounts, security PINs, test counts, and manage cloud backups. Hidden from all friend accounts.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {adminVerifiedPin && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => setShowAllAdminPins(prev => !prev)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {showAllAdminPins ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showAllAdminPins ? 'Hide All PINs' : 'Reveal All PINs'}</span>
+                  </button>
+                  <button
+                    onClick={() => loadAdminStudents(adminVerifiedPin)}
+                    disabled={isAdminLoading}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isAdminLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!adminVerifiedPin ? (
+              /* Admin PIN Verification Gate */
+              <div className="max-w-md mx-auto bg-slate-900/70 border border-amber-500/30 rounded-2xl p-6 shadow-2xl space-y-4 text-center">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
+                  <Key className="w-6 h-6 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Verify Rajan's Admin PIN</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Enter your primary admin PIN (`CON668`) to unlock student passwords & admin controls.
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    loadAdminStudents(adminPinInput);
+                  }}
+                  className="space-y-3"
+                >
+                  <input
+                    type="password"
+                    maxLength={8}
+                    autoFocus
+                    value={adminPinInput}
+                    onChange={(e) => {
+                      setAdminPinInput(e.target.value);
+                      setAdminError('');
+                    }}
+                    placeholder="••••"
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-4 py-2.5 text-center text-xl tracking-[0.4em] font-mono text-white outline-none"
+                  />
+
+                  {adminError && (
+                    <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center justify-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{adminError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isAdminLoading}
+                    className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+                  >
+                    {isAdminLoading ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Verifying...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>Unlock Admin Vault</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <>
+                {/* Admin Summary Stats */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-400 block">Registered Profiles</span>
+                    <span className="text-2xl font-bold font-mono text-white mt-1 block">{adminStudents.length}</span>
+                  </div>
+                  <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-400 block">Total Attempted Tests (All Users)</span>
+                    <span className="text-2xl font-bold font-mono text-cyan-400 mt-1 block">
+                      {adminStudents.reduce((acc, s) => acc + (s.completed_tests || 0), 0)}
+                    </span>
+                  </div>
+                  <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-400 block">Cloud Backup</span>
+                    <span className={`text-sm font-bold mt-1.5 block ${adminCloudStatus?.cloud_configured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {adminCloudStatus?.cloud_configured
+                        ? `Active (${adminCloudStatus.cloud_name || 'Cloudinary'})`
+                        : 'Not Configured'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* All Students & Passwords List */}
+                <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl overflow-hidden shadow-xl">
+                  <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Key className="w-4 h-4 text-amber-400" />
+                      <span>All Student Accounts & Security PINs</span>
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      Click eye icon to reveal or edit any user&apos;s PIN
+                    </span>
+                  </div>
+
+                  <div className="divide-y divide-slate-800/80">
+                    {adminStudents.map((stu) => {
+                      const isPinVisible = showAllAdminPins || !!revealedPinsMap[stu.id];
+                      const isEditingThis = editingStudentPinId === stu.id;
+                      return (
+                        <div key={stu.id} className="p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-800/30 transition-colors">
+                          {/* Student Info */}
+                          <div className="flex items-center gap-3 min-w-[220px]">
+                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm ${
+                              stu.is_primary
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                            }`}>
+                              {stu.name?.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-white">{stu.name}</span>
+                                {stu.is_primary ? (
+                                  <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded font-mono font-bold">ADMIN</span>
+                                ) : (
+                                  <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded font-mono">FRIEND</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                                ID: <span className="text-cyan-300">{stu.id}</span> • {stu.institute || 'Concept Suratgarh'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Activity Summary */}
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                            <span className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                              Tests: <strong className="text-cyan-400">{stu.completed_tests}</strong>
+                            </span>
+                            <span className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                              Avg: <strong className="text-emerald-400">{stu.avg_marks}</strong>
+                            </span>
+                            <span className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                              ToDos: <strong className="text-purple-400">{stu.todos_count}</strong>
+                            </span>
+                            <span className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                              Study: <strong className="text-amber-400">{stu.study_hours}h</strong>
+                            </span>
+                          </div>
+
+                          {/* Password / PIN Box & Controls */}
+                          <div className="flex items-center gap-2">
+                            {isEditingThis ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={8}
+                                  autoFocus
+                                  value={editingStudentNewPin}
+                                  onChange={(e) => setEditingStudentNewPin(e.target.value)}
+                                  placeholder="New PIN"
+                                  className="w-24 bg-slate-950 border border-amber-400 rounded-lg px-2 py-1 text-xs font-mono text-white outline-none"
+                                />
+                                <button
+                                  onClick={() => handleAdminResetStudentPin(stu.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setEditingStudentPinId(null);
+                                    setEditingStudentNewPin('');
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-amber-500/30 font-mono text-xs">
+                                  <Key className="w-3.5 h-3.5 text-amber-400" />
+                                  <span className="text-slate-400">PIN:</span>
+                                  <span className="font-bold text-amber-300 tracking-wider min-w-[44px] text-center">
+                                    {isPinVisible ? stu.pin : '••••'}
+                                  </span>
+                                </div>
+
+                                <button
+                                  onClick={() => setRevealedPinsMap(prev => ({ ...prev, [stu.id]: !prev[stu.id] }))}
+                                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300 border border-slate-700 cursor-pointer"
+                                  title={isPinVisible ? 'Hide PIN' : 'Show PIN'}
+                                >
+                                  {isPinVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(String(stu.pin));
+                                    setCopiedPinId(stu.id);
+                                    setTimeout(() => setCopiedPinId(null), 1500);
+                                  }}
+                                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-cyan-300 border border-slate-700 cursor-pointer"
+                                  title="Copy PIN"
+                                >
+                                  {copiedPinId === stu.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                </button>
+
+                                <button
+                                  onClick={() => {
+                                    setEditingStudentPinId(stu.id);
+                                    setEditingStudentNewPin(String(stu.pin));
+                                  }}
+                                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
+                                  title="Reset / Change PIN"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+
+                                {!stu.is_primary && (
+                                  <button
+                                    onClick={() => handleAdminDeleteStudent(stu.id, stu.name)}
+                                    className="p-2 rounded-xl bg-slate-950 hover:bg-rose-950/50 text-slate-500 hover:text-rose-400 border border-slate-800 hover:border-rose-700/60 cursor-pointer"
+                                    title="Delete Friend Profile"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
       </main>
 
       {/* MODAL 1: EDIT EXACT MARKS */}

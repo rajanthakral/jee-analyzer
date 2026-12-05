@@ -71,6 +71,9 @@ class StudentPinUpdate(BaseModel):
     old_pin: str
     new_pin: str
 
+class AdminPinReset(BaseModel):
+    new_pin: str
+
 # Pydantic models
 class QuestionUpdate(BaseModel):
     status: Optional[str] = None
@@ -258,6 +261,109 @@ def update_student_pin(req: StudentPinUpdate, background_tasks: BackgroundTasks)
     conn.close()
     trigger_cloud_db_sync(background_tasks)
     return {"success": True, "message": "PIN updated successfully"}
+
+# --- Admin-Only Endpoints (Strictly Restricted to Rajan / CON668 + Admin PIN) ---
+def _verify_admin_access(x_student_id: Optional[str], x_admin_pin: Optional[str]):
+    if (x_student_id or "").strip() != "CON668":
+        raise HTTPException(status_code=403, detail="Admin access denied. Restricted to primary admin account (CON668).")
+    if not x_admin_pin or not str(x_admin_pin).strip():
+        raise HTTPException(status_code=401, detail="Admin PIN required.")
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT pin, is_primary FROM students WHERE id = 'CON668'")
+    admin_row = c.fetchone()
+    conn.close()
+    if not admin_row or not admin_row["is_primary"]:
+        raise HTTPException(status_code=403, detail="Primary admin account not found.")
+    if str(admin_row["pin"]).strip() != str(x_admin_pin).strip():
+        raise HTTPException(status_code=403, detail="Incorrect Admin PIN.")
+
+@app.get("/api/admin/students")
+def admin_list_students_with_pins(
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    x_admin_pin: Optional[str] = Header(None, alias="X-Admin-Pin")
+):
+    _verify_admin_access(x_student_id, x_admin_pin)
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, name, institute, class_id, pin, is_primary, created_at FROM students ORDER BY is_primary DESC, created_at ASC")
+    students = []
+    for r in c.fetchall():
+        d = dict(r)
+        sid = d["id"]
+        c.execute("SELECT COUNT(*), SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), AVG(CASE WHEN status = 'Completed' THEN marks_obtained END), MAX(CASE WHEN status = 'Completed' THEN marks_obtained END) FROM tests WHERE student_id = ?", (sid,))
+        t_row = c.fetchone()
+        c.execute("SELECT COUNT(*) FROM questions WHERE student_id = ?", (sid,))
+        q_cnt = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM todos WHERE student_id = ?", (sid,))
+        td_cnt = c.fetchone()[0]
+        c.execute("SELECT COALESCE(SUM(seconds), 0) FROM study_logs WHERE student_id = ?", (sid,))
+        study_sec = c.fetchone()[0] or 0
+
+        d["tests_count"] = t_row[0] or 0
+        d["completed_tests"] = t_row[1] or 0
+        d["avg_marks"] = round(t_row[2] or 0, 1)
+        d["max_marks"] = round(t_row[3] or 0, 1)
+        d["questions_count"] = q_cnt or 0
+        d["todos_count"] = td_cnt or 0
+        d["study_hours"] = round(study_sec / 3600, 1)
+        students.append(d)
+    conn.close()
+    return {
+        "students": students,
+        "cloud_status": get_cloud_sync_status()
+    }
+
+@app.put("/api/admin/students/{student_id}/pin")
+def admin_reset_student_pin(
+    student_id: str,
+    req: AdminPinReset,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    x_admin_pin: Optional[str] = Header(None, alias="X-Admin-Pin")
+):
+    _verify_admin_access(x_student_id, x_admin_pin)
+    new_pin = str(req.new_pin).strip()
+    if len(new_pin) < 4:
+        raise HTTPException(status_code=400, detail="New PIN must be at least 4 digits")
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id FROM students WHERE id = ?", (student_id.strip(),))
+    if not c.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+    c.execute("UPDATE students SET pin = ? WHERE id = ?", (new_pin, student_id.strip()))
+    conn.commit()
+    conn.close()
+    if is_cloud_configured():
+        sync_db_to_cloud(DB_PATH, student_id=student_id.strip())
+    return {"success": True, "student_id": student_id.strip(), "new_pin": new_pin}
+
+@app.delete("/api/admin/students/{student_id}")
+def admin_delete_student(
+    student_id: str,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    x_admin_pin: Optional[str] = Header(None, alias="X-Admin-Pin")
+):
+    _verify_admin_access(x_student_id, x_admin_pin)
+    target_sid = student_id.strip()
+    if target_sid == "CON668":
+        raise HTTPException(status_code=400, detail="Cannot delete primary admin account (CON668)")
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id FROM students WHERE id = ?", (target_sid,))
+    if not c.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Student not found")
+    c.execute("DELETE FROM tests WHERE student_id = ?", (target_sid,))
+    c.execute("DELETE FROM questions WHERE student_id = ?", (target_sid,))
+    c.execute("DELETE FROM todos WHERE student_id = ?", (target_sid,))
+    c.execute("DELETE FROM study_logs WHERE student_id = ?", (target_sid,))
+    c.execute("DELETE FROM students WHERE id = ?", (target_sid,))
+    conn.commit()
+    conn.close()
+    if is_cloud_configured():
+        sync_db_to_cloud(DB_PATH)
+    return {"success": True, "deleted_student_id": target_sid}
 
 @app.get("/api/schedule")
 def get_schedule(
