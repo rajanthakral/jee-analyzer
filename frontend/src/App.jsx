@@ -4260,33 +4260,58 @@ export default function App() {
                         {storageStatus.last_sync_ok
                           ? `Synced ${storageStatus.synced_students ?? ''} profiles, ${storageStatus.synced_tests ?? ''} tests`
                           : storageStatus.last_restore_ok
-                            ? `Restored ${storageStatus.restored_students_count} profiles from cloud`
-                            : 'Waiting for first cloud sync'}
+                            ? `Restored ${storageStatus.restored_students_count} profiles, ${storageStatus.synced_tests ?? ''} tests`
+                            : 'Waiting for cloud sync/restore'}
                       </span>
                     )}
                   </div>
                   {storageStatus.cloud_configured && (
-                    <button
-                      type="button"
-                      disabled={isManualCloudSyncing}
-                      onClick={async () => {
-                        setIsManualCloudSyncing(true);
-                        try {
-                          const r = await fetch('/api/storage-sync', { method: 'POST' });
-                          if (r.ok) {
-                            const updated = await r.json();
-                            setStorageStatus(prev => ({ ...prev, ...updated }));
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isManualCloudSyncing}
+                        onClick={async () => {
+                          setIsManualCloudSyncing(true);
+                          try {
+                            const r = await fetch('/api/cloud-recover', { method: 'POST' });
+                            if (r.ok) {
+                              const updated = await r.json();
+                              setStorageStatus(prev => ({ ...prev, ...updated }));
+                              await fetchData();
+                            }
+                          } catch (e) {
+                            console.error('Cloud recover error:', e);
+                          } finally {
+                            setIsManualCloudSyncing(false);
                           }
-                        } catch (e) {
-                          console.error('Manual cloud sync error:', e);
-                        } finally {
-                          setIsManualCloudSyncing(false);
-                        }
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-semibold shrink-0 cursor-pointer border border-slate-700 disabled:opacity-50"
-                    >
-                      {isManualCloudSyncing ? 'Syncing...' : 'Sync Now'}
-                    </button>
+                        }}
+                        className="px-2 py-1 rounded-lg bg-emerald-900/60 hover:bg-emerald-800/70 text-emerald-200 text-[10px] font-semibold cursor-pointer border border-emerald-500/40 disabled:opacity-50"
+                        title="Scan all Cloudinary backups & merge missing friend data"
+                      >
+                        {isManualCloudSyncing ? '...' : 'Recover'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isManualCloudSyncing}
+                        onClick={async () => {
+                          setIsManualCloudSyncing(true);
+                          try {
+                            const r = await fetch('/api/storage-sync', { method: 'POST' });
+                            if (r.ok) {
+                              const updated = await r.json();
+                              setStorageStatus(prev => ({ ...prev, ...updated }));
+                            }
+                          } catch (e) {
+                            console.error('Manual cloud sync error:', e);
+                          } finally {
+                            setIsManualCloudSyncing(false);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-semibold cursor-pointer border border-slate-700 disabled:opacity-50"
+                      >
+                        {isManualCloudSyncing ? 'Syncing...' : 'Sync Now'}
+                      </button>
+                    </div>
                   )}
                 </div>
               );

@@ -41,13 +41,13 @@ def trigger_cloud_db_sync(background_tasks: Optional[BackgroundTasks] = None):
 
 @app.on_event("startup")
 def startup_event():
-    # Attempt to restore latest database from Cloudinary if configured
+    init_db()
+    # Merge latest database & per-student JSON backups from Cloudinary if configured
     try:
         if is_cloud_configured():
             restore_db_from_cloud(DB_PATH)
     except Exception as e:
         print(f"Startup cloud restore error: {e}")
-    init_db()
 
 # Helper to resolve current student ID from header or query param
 def resolve_student_id(x_student_id: Optional[str] = None, student_id: Optional[str] = None) -> str:
@@ -179,6 +179,19 @@ def create_student(req: StudentCreate, background_tasks: BackgroundTasks):
     inst = req.institute.strip() if req.institute else "Concept Suratgarh"
     cls_id = req.class_id.strip() if req.class_id else "6458707881"
     
+    # If browser auto-heal passed an existing student_id and it's missing locally, check cloud backups first!
+    if req_sid and str(req_sid).strip() and is_cloud_configured():
+        try:
+            conn_chk = get_connection()
+            cur_chk = conn_chk.cursor()
+            cur_chk.execute("SELECT id FROM students WHERE id = ?", (student_id,))
+            found_locally = cur_chk.fetchone()
+            conn_chk.close()
+            if not found_locally:
+                restore_db_from_cloud(DB_PATH)
+        except Exception as rec_err:
+            print(f"Pre-heal cloud restore warning: {rec_err}")
+
     conn = get_connection()
     c = conn.cursor()
     try:
@@ -219,8 +232,8 @@ def create_student(req: StudentCreate, background_tasks: BackgroundTasks):
     finally:
         conn.close()
         
-    # Immediately sync database to cloud so the new friend profile survives server restarts
-    cloud_synced = sync_db_to_cloud(DB_PATH) if is_cloud_configured() else False
+    # Immediately sync database + student JSON to cloud so the friend profile survives server restarts
+    cloud_synced = sync_db_to_cloud(DB_PATH, student_id=student_id) if is_cloud_configured() else False
     new_student["cloud_synced"] = cloud_synced
     return new_student
 
@@ -499,7 +512,7 @@ def ingest_real_data(
         
     conn.commit()
     conn.close()
-    cloud_synced = sync_db_to_cloud(DB_PATH) if is_cloud_configured() else False
+    cloud_synced = sync_db_to_cloud(DB_PATH, student_id=sid) if is_cloud_configured() else False
     cloud_err = get_cloud_sync_status().get("last_sync_error")
     return {
         "success": True,
@@ -933,6 +946,25 @@ def trigger_manual_cloud_sync():
         return {"success": False, "message": "Cloudinary credentials not configured on server"}
     ok = sync_db_to_cloud(DB_PATH)
     return {"success": ok, **get_cloud_sync_status()}
+
+@app.post("/api/cloud-recover")
+def trigger_cloud_recover():
+    if not is_cloud_configured():
+        return {"success": False, "message": "Cloudinary credentials not configured on server"}
+    ok = restore_db_from_cloud(DB_PATH)
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, name FROM students")
+    students = [dict(r) for r in c.fetchall()]
+    c.execute("SELECT student_id, COUNT(*) as cnt FROM tests GROUP BY student_id")
+    test_counts = {r["student_id"]: r["cnt"] for r in c.fetchall()}
+    conn.close()
+    return {
+        "success": ok,
+        **get_cloud_sync_status(),
+        "students": students,
+        "test_counts": test_counts,
+    }
 
 @app.post("/api/resources/upload")
 async def upload_resource(
