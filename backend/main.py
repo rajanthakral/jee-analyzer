@@ -135,6 +135,22 @@ class StudyManualLogRequest(BaseModel):
 class StudyGoalRequest(BaseModel):
     goal_hours: float
 
+class ChapterScreenshotUpdate(BaseModel):
+    title: Optional[str] = None
+    note: Optional[str] = None
+    tag: Optional[str] = None
+    revised: Optional[int] = None
+    subject: Optional[str] = None
+    chapter: Optional[str] = None
+
+def _normalize_subject(subject: str) -> str:
+    s = (subject or "Physics").strip().lower()
+    if s.startswith("chem"):
+        return "Chemistry"
+    if s.startswith("math"):
+        return "Mathematics"
+    return "Physics"
+
 # --- Student Profiles & PIN Security Endpoints ---
 @app.get("/api/students")
 def list_students():
@@ -1283,6 +1299,162 @@ def set_study_goal(
     conn.close()
     trigger_cloud_db_sync()
     return {"status": "ok", "goal_seconds": new_goal_sec, "goal_hours": req.goal_hours}
+
+# --- Chapter-wise Question Screenshot Vault Endpoints ---
+@app.get("/api/chapter-screenshots")
+def get_chapter_screenshots(
+    subject: Optional[str] = None,
+    chapter: Optional[str] = None,
+    search: Optional[str] = None,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Query(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
+    conn = get_connection()
+    c = conn.cursor()
+    query = "SELECT * FROM question_screenshots WHERE student_id = ?"
+    params: List[Any] = [sid]
+    if subject and subject.lower() != "all":
+        query += " AND LOWER(subject) = LOWER(?)"
+        params.append(_normalize_subject(subject))
+    if chapter and chapter.lower() != "all":
+        query += " AND chapter = ?"
+        params.append(chapter)
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        query += " AND (title LIKE ? OR note LIKE ? OR chapter LIKE ? OR tag LIKE ?)"
+        params.extend([s, s, s, s])
+    query += " ORDER BY created_at DESC"
+    c.execute(query, params)
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+@app.post("/api/chapter-screenshots/upload")
+async def upload_chapter_screenshot(
+    file: UploadFile = File(...),
+    subject: str = Form("Physics"),
+    chapter: str = Form("Units & Measurements"),
+    title: Optional[str] = Form(""),
+    note: Optional[str] = Form(""),
+    tag: Optional[str] = Form("Revision"),
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id"),
+    student_id: Optional[str] = Form(None)
+):
+    sid = resolve_student_id(x_student_id, student_id)
+    sub_clean = _normalize_subject(subject)
+    chap_clean = chapter.strip() or "General"
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Empty image file")
+
+    orig_name = file.filename or "pasted_question.png"
+    cloud_res = upload_image_to_cloud(contents, orig_name, folder="jee_chapter_snaps")
+    if cloud_res and cloud_res.get("url"):
+        image_url = cloud_res["url"]
+    else:
+        snap_dir = UPLOAD_DIR / "chapter_snaps"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = orig_name.replace(" ", "_")
+        local_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}_{safe_name}"
+        local_path = snap_dir / local_name
+        with open(local_path, "wb") as f:
+            f.write(contents)
+        image_url = f"/uploads/questions/chapter_snaps/{local_name}"
+
+    snap_id = f"snap_{uuid.uuid4().hex[:12]}"
+    now_str = datetime.now().isoformat()
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("""
+    INSERT INTO question_screenshots (id, student_id, subject, chapter, image_url, title, note, tag, revised, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    """, (snap_id, sid, sub_clean, chap_clean, image_url, (title or "").strip(), (note or "").strip(), (tag or "Revision").strip(), now_str))
+    conn.commit()
+    c.execute("SELECT * FROM question_screenshots WHERE id = ?", (snap_id,))
+    new_snap = dict(c.fetchone())
+    conn.close()
+
+    if is_cloud_configured():
+        sync_db_to_cloud(DB_PATH, student_id=sid)
+    return new_snap
+
+@app.patch("/api/chapter-screenshots/{snap_id}")
+def update_chapter_screenshot(
+    snap_id: str,
+    update: ChapterScreenshotUpdate,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = resolve_student_id(x_student_id, None)
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM question_screenshots WHERE id = ? AND student_id = ?", (snap_id, sid))
+    if not c.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+
+    fields = []
+    params: List[Any] = []
+    if update.title is not None:
+        fields.append("title = ?")
+        params.append(update.title.strip())
+    if update.note is not None:
+        fields.append("note = ?")
+        params.append(update.note.strip())
+    if update.tag is not None:
+        fields.append("tag = ?")
+        params.append(update.tag.strip())
+    if update.revised is not None:
+        fields.append("revised = ?")
+        params.append(int(update.revised))
+    if update.subject is not None:
+        fields.append("subject = ?")
+        params.append(_normalize_subject(update.subject))
+    if update.chapter is not None:
+        fields.append("chapter = ?")
+        params.append(update.chapter.strip())
+
+    if fields:
+        params.extend([snap_id, sid])
+        c.execute(f"UPDATE question_screenshots SET {', '.join(fields)} WHERE id = ? AND student_id = ?", params)
+        conn.commit()
+
+    c.execute("SELECT * FROM question_screenshots WHERE id = ?", (snap_id,))
+    updated = dict(c.fetchone())
+    conn.close()
+    if fields:
+        trigger_cloud_db_sync()
+    return updated
+
+@app.delete("/api/chapter-screenshots/{snap_id}")
+def delete_chapter_screenshot(
+    snap_id: str,
+    x_student_id: Optional[str] = Header(None, alias="X-Student-Id")
+):
+    sid = resolve_student_id(x_student_id, None)
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT image_url FROM question_screenshots WHERE id = ? AND student_id = ?", (snap_id, sid))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+
+    img_url = row["image_url"] or ""
+    if img_url.startswith("/uploads/questions/chapter_snaps/"):
+        local_name = img_url.split("/uploads/questions/chapter_snaps/")[-1]
+        local_path = UPLOAD_DIR / "chapter_snaps" / local_name
+        if local_path.exists():
+            try:
+                local_path.unlink()
+            except Exception:
+                pass
+
+    c.execute("DELETE FROM question_screenshots WHERE id = ? AND student_id = ?", (snap_id, sid))
+    conn.commit()
+    conn.close()
+    trigger_cloud_db_sync()
+    return {"status": "deleted", "id": snap_id}
 
 # --- Serve Prebuilt React Frontend ---
 # Find dist directory in parent frontend or local folder

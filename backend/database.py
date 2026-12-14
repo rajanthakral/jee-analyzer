@@ -146,6 +146,22 @@ def init_db():
         PRIMARY KEY (date, student_id)
     )
     """)
+
+    # Chapter-wise Question Screenshot Vault Table (Multi-student partitioned)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS question_screenshots (
+        id TEXT PRIMARY KEY,
+        student_id TEXT NOT NULL DEFAULT 'CON668',
+        subject TEXT NOT NULL,
+        chapter TEXT NOT NULL,
+        image_url TEXT NOT NULL,
+        title TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        tag TEXT DEFAULT 'Revision',
+        revised INTEGER DEFAULT 0,
+        created_at TEXT
+    )
+    """)
     
     # Seed past 7 days of realistic study logs if table is empty
     cursor.execute("SELECT COUNT(*) FROM study_logs")

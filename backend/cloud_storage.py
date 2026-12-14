@@ -4,6 +4,7 @@ import os
 import sqlite3
 import threading
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -142,13 +143,14 @@ def upload_image_to_cloud(file_bytes_or_path, filename: str, folder: str = "jee_
         return None
     try:
         configure_cloudinary()
-        clean_name = Path(filename).stem.replace(" ", "_")
+        clean_name = Path(filename).stem.replace(" ", "_") or "snap"
+        unique_id = f"{clean_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         res = cloudinary.uploader.upload(
             file_bytes_or_path,
             folder=folder,
-            public_id=clean_name,
+            public_id=unique_id,
             resource_type="image",
-            overwrite=True
+            overwrite=False
         )
         return {
             "url": res.get("secure_url"),
@@ -181,7 +183,7 @@ def _merge_sqlite_into_db(target_db_path: Path, source_db_path: Path) -> Dict[st
     Non-destructively merges students, tests, questions, todos, study_logs, and resources
     from source_db_path into target_db_path. Protects all existing data.
     """
-    stats = {"students": 0, "tests": 0, "questions": 0, "todos": 0, "study_logs": 0}
+    stats = {"students": 0, "tests": 0, "questions": 0, "todos": 0, "study_logs": 0, "question_screenshots": 0}
     src_conn = sqlite3.connect(str(source_db_path), timeout=10)
     src_conn.row_factory = sqlite3.Row
     dst_conn = sqlite3.connect(str(target_db_path), timeout=10)
@@ -238,8 +240,8 @@ def _merge_sqlite_into_db(target_db_path: Path, source_db_path: Path) -> Dict[st
                                 dc.execute(f"UPDATE tests SET {set_clause} WHERE id = ? AND student_id = ?", vals)
                                 stats["tests"] += 1
 
-        # 3. Merge questions, todos, resources with INSERT OR IGNORE
-        for tbl in ("questions", "todos", "resources"):
+        # 3. Merge questions, todos, resources, question_screenshots with INSERT OR IGNORE
+        for tbl in ("questions", "todos", "resources", "question_screenshots"):
             if tbl in src_tables and tbl in dst_tables:
                 cols = [c for c in _get_table_columns(dst_conn, tbl) if c in _get_table_columns(src_conn, tbl)]
                 if cols:
@@ -293,6 +295,8 @@ def _export_student_json_bytes(db_path: Path, student_id: str) -> Optional[bytes
         todos = [dict(r) for r in c.fetchall()]
         c.execute("SELECT * FROM study_logs WHERE student_id = ?", (student_id,))
         study_logs = [dict(r) for r in c.fetchall()]
+        c.execute("SELECT * FROM question_screenshots WHERE student_id = ?", (student_id,))
+        question_screenshots = [dict(r) for r in c.fetchall()]
         payload = {
             "exported_at": datetime.now().isoformat(),
             "student": dict(stu),
@@ -300,6 +304,7 @@ def _export_student_json_bytes(db_path: Path, student_id: str) -> Optional[bytes
             "questions": questions,
             "todos": todos,
             "study_logs": study_logs,
+            "question_screenshots": question_screenshots,
         }
         return json.dumps(payload).encode("utf-8")
     finally:
@@ -307,7 +312,7 @@ def _export_student_json_bytes(db_path: Path, student_id: str) -> Optional[bytes
 
 
 def _merge_student_json_into_db(db_path: Path, data: Dict[str, Any]) -> Dict[str, int]:
-    stats = {"students": 0, "tests": 0, "questions": 0, "todos": 0, "study_logs": 0}
+    stats = {"students": 0, "tests": 0, "questions": 0, "todos": 0, "study_logs": 0, "question_screenshots": 0}
     stu = data.get("student")
     if not stu or not stu.get("id"):
         return stats
@@ -415,6 +420,21 @@ def _merge_student_json_into_db(db_path: Path, data: Dict[str, Any]) -> Dict[str
             elif (sl.get("seconds") or 0) > (ex["seconds"] or 0):
                 c.execute("UPDATE study_logs SET seconds = ? WHERE date = ? AND student_id = ?", (sl["seconds"], d_str, sid))
                 stats["study_logs"] += 1
+
+        for qs in data.get("question_screenshots", []):
+            qsid = qs.get("id")
+            if not qsid:
+                continue
+            c.execute("""
+            INSERT OR IGNORE INTO question_screenshots (id, student_id, subject, chapter, image_url, title, note, tag, revised, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                qsid, sid, qs.get("subject", "Physics"), qs.get("chapter", "General"),
+                qs.get("image_url", ""), qs.get("title", ""), qs.get("note", ""),
+                qs.get("tag", "Revision"), qs.get("revised", 0), qs.get("created_at", datetime.now().isoformat())
+            ))
+            if c.rowcount > 0:
+                stats["question_screenshots"] = stats.get("question_screenshots", 0) + 1
 
         conn.commit()
         return stats

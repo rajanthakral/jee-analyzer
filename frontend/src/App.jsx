@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 
 import MathText from './components/MathText';
+import { JEE_CHAPTERS } from './data/jeeChapters';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('scoreboard'); // 'scoreboard' | 'todos' | 'schedule'
@@ -144,6 +145,26 @@ export default function App() {
   const [activePdf, setActivePdf] = useState(null);
   const [activePdfPage, setActivePdfPage] = useState(1);
   const [pageInputVal, setPageInputVal] = useState(1);
+
+  // Chapter-wise Question Screenshot Vault State
+  const [chapterSnaps, setChapterSnaps] = useState([]);
+  const [snapSubject, setSnapSubject] = useState('Physics');
+  const [snapChapter, setSnapChapter] = useState(JEE_CHAPTERS.Physics[0].name);
+  const [snapChapterSearch, setSnapChapterSearch] = useState('');
+  const [snapSearch, setSnapSearch] = useState('');
+  const [snapFilterStatus, setSnapFilterStatus] = useState('All'); // 'All' | 'To Revise' | 'Revised' | 'Important' | 'Doubt' | 'Formula' | 'PYQ'
+  const [snapDraftTitle, setSnapDraftTitle] = useState('');
+  const [snapDraftNote, setSnapDraftNote] = useState('');
+  const [snapDraftTag, setSnapDraftTag] = useState('Revision');
+  const [isUploadingSnap, setIsUploadingSnap] = useState(false);
+  const [snapPasteToast, setSnapPasteToast] = useState('');
+  const [isDraggingSnap, setIsDraggingSnap] = useState(false);
+  const [previewSnap, setPreviewSnap] = useState(null);
+  const [previewEditTitle, setPreviewEditTitle] = useState('');
+  const [previewEditNote, setPreviewEditNote] = useState('');
+  const [previewEditTag, setPreviewEditTag] = useState('Revision');
+  const [isSavingPreview, setIsSavingPreview] = useState(false);
+  const snapFileInputRef = useRef(null);
 
   // Subject-specific Category Presets
   const SUBJECT_CATEGORIES = {
@@ -528,7 +549,7 @@ export default function App() {
       const initialTestsRes = await fetch('/api/tests', { headers: authHeaders }).then(r => r.json()).catch(() => []);
       const restoredTests = await ensureStudentTestsSynced(sid, initialTestsRes, storageRawRes);
 
-      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes] = await Promise.all([
+      const [statsRes, testsRes, questionsRes, scheduleRes, syncRes, todosRes, profileRes, resourcesRes, studyStatsRes, snapsRes] = await Promise.all([
         fetch('/api/stats', { headers: authHeaders }).then(r => r.json()),
         restoredTests ? fetch('/api/tests', { headers: authHeaders }).then(r => r.json()) : Promise.resolve(initialTestsRes),
         fetch('/api/questions', { headers: authHeaders }).then(r => r.json()),
@@ -537,7 +558,8 @@ export default function App() {
         apiFetch('/api/todos', { headers: authHeaders }).then(r => r.json()).catch(() => []),
         apiFetch('/api/profile', { headers: authHeaders }).then(r => r.json()).catch(() => null),
         fetch('/api/resources').then(r => r.json()).catch(() => []),
-        fetch('/api/study-stats', { headers: authHeaders }).then(r => r.json()).catch(() => null)
+        fetch('/api/study-stats', { headers: authHeaders }).then(r => r.json()).catch(() => null),
+        fetch('/api/chapter-screenshots', { headers: authHeaders }).then(r => r.json()).catch(() => [])
       ]);
 
       setStats(statsRes);
@@ -546,6 +568,7 @@ export default function App() {
       setSchedule(scheduleRes);
       setTodos(Array.isArray(todosRes) ? todosRes : []);
       setResources(Array.isArray(resourcesRes) ? resourcesRes : []);
+      setChapterSnaps(Array.isArray(snapsRes) ? snapsRes : []);
       if (studyStatsRes) {
         setStudyStats(studyStatsRes);
         if (studyStatsRes.today_seconds && studyStatsRes.today_seconds > todayStudySeconds) {
@@ -1110,6 +1133,142 @@ export default function App() {
     }
   };
 
+  // --- Chapter-wise Question Screenshot Vault Handlers ---
+  const handleUploadChapterSnap = async (file) => {
+    if (!file) return;
+    const targetChapter = snapChapter === 'ALL'
+      ? (JEE_CHAPTERS[snapSubject]?.[0]?.name || 'General')
+      : snapChapter;
+
+    const formData = new FormData();
+    formData.append('file', file, file.name || `pasted_${Date.now()}.png`);
+    formData.append('subject', snapSubject);
+    formData.append('chapter', targetChapter);
+    formData.append('title', snapDraftTitle.trim());
+    formData.append('note', snapDraftNote.trim());
+    formData.append('tag', snapDraftTag || 'Revision');
+
+    setIsUploadingSnap(true);
+    try {
+      const res = await fetch('/api/chapter-screenshots/upload', {
+        method: 'POST',
+        headers: { 'X-Student-Id': currentStudentId },
+        body: formData
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Failed to upload screenshot');
+        return;
+      }
+      const created = await res.json();
+      setChapterSnaps(prev => [created, ...prev]);
+      setSnapDraftTitle('');
+      setSnapDraftNote('');
+      setSnapPasteToast(`Saved to ${snapSubject} -> ${targetChapter}`);
+      setTimeout(() => setSnapPasteToast(''), 2800);
+    } catch (err) {
+      console.error('Chapter snap upload error:', err);
+      alert('Connection error uploading screenshot');
+    } finally {
+      setIsUploadingSnap(false);
+    }
+  };
+
+  const handleUpdateChapterSnap = async (snapId, updates) => {
+    try {
+      const res = await apiFetch(`/api/chapter-screenshots/${snapId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates)
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setChapterSnaps(prev => prev.map(s => s.id === snapId ? updated : s));
+        if (previewSnap && previewSnap.id === snapId) {
+          setPreviewSnap(updated);
+        }
+        return updated;
+      }
+    } catch (err) {
+      console.error('Update snap error:', err);
+    }
+    return null;
+  };
+
+  const handleDeleteChapterSnap = async (snapId) => {
+    if (!window.confirm('Remove this screenshot from chapter vault?')) return;
+    try {
+      const res = await apiFetch(`/api/chapter-screenshots/${snapId}`, { method: 'DELETE' });
+      if (res.ok) {
+        setChapterSnaps(prev => prev.filter(s => s.id !== snapId));
+        if (previewSnap && previewSnap.id === snapId) {
+          setPreviewSnap(null);
+        }
+      }
+    } catch (err) {
+      console.error('Delete snap error:', err);
+    }
+  };
+
+  const openSnapPreview = (snap) => {
+    setPreviewSnap(snap);
+    setPreviewEditTitle(snap.title || '');
+    setPreviewEditNote(snap.note || '');
+    setPreviewEditTag(snap.tag || 'Revision');
+  };
+
+  // Global Ctrl+V Paste listener when Question Snaps tab is active
+  useEffect(() => {
+    if (activeTab !== 'snaps' || !isUnlocked) return;
+    const handlePaste = (e) => {
+      if (showProfileModal || showChangePinModal || editingTest || activePdf || previewSnap) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.startsWith('image/')) {
+          const file = items[i].getAsFile();
+          if (file) {
+            e.preventDefault();
+            handleUploadChapterSnap(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [activeTab, isUnlocked, snapSubject, snapChapter, snapDraftTitle, snapDraftNote, snapDraftTag, currentStudentId, showProfileModal, showChangePinModal, editingTest, activePdf, previewSnap]);
+
+  // Keyboard navigation in Screenshot Preview Lightbox
+  useEffect(() => {
+    if (!previewSnap) return;
+    const filteredForNav = chapterSnaps.filter(s => {
+      if (s.subject !== snapSubject) return false;
+      if (snapChapter !== 'ALL' && s.chapter !== snapChapter) return false;
+      if (snapFilterStatus === 'Revised' && !s.revised) return false;
+      if (snapFilterStatus === 'To Revise' && s.revised) return false;
+      if (['Important', 'Doubt', 'Formula', 'PYQ', 'Revision'].includes(snapFilterStatus) && s.tag !== snapFilterStatus) return false;
+      return true;
+    });
+    const handleKey = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
+        if (e.key === 'Escape') setPreviewSnap(null);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setPreviewSnap(null);
+      } else if (e.key === 'ArrowRight' && filteredForNav.length > 1) {
+        const idx = filteredForNav.findIndex(x => x.id === previewSnap.id);
+        if (idx >= 0) openSnapPreview(filteredForNav[(idx + 1) % filteredForNav.length]);
+      } else if (e.key === 'ArrowLeft' && filteredForNav.length > 1) {
+        const idx = filteredForNav.findIndex(x => x.id === previewSnap.id);
+        if (idx >= 0) openSnapPreview(filteredForNav[(idx - 1 + filteredForNav.length) % filteredForNav.length]);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [previewSnap, chapterSnaps, snapSubject, snapChapter, snapFilterStatus]);
+
   // --- Resources & PDF Vault Handlers ---
   const handleOpenPdf = (resource) => {
     const page = resource.last_page || 1;
@@ -1600,7 +1759,23 @@ export default function App() {
               </span>
             </button>
 
-            {/* Tab 5: Admin Vault (Strictly Visible Only for Rajan CON668) */}
+            {/* Tab 5: Question Screenshot Vault (Chapter-wise Ctrl+V & Revision) */}
+            <button
+              onClick={() => setActiveTab('snaps')}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer relative ${
+                activeTab === 'snaps'
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/50 shadow-sm shadow-emerald-500/20'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+              }`}
+            >
+              <Camera className="w-4 h-4 text-emerald-400" />
+              <span>Question Snaps</span>
+              <span className="px-1.5 py-0.2 text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-full font-mono font-bold">
+                {chapterSnaps.length}
+              </span>
+            </button>
+
+            {/* Tab 6: Admin Vault (Strictly Visible Only for Rajan CON668) */}
             {currentStudentId === 'CON668' && (
               <button
                 onClick={() => {
@@ -3349,6 +3524,403 @@ export default function App() {
             })()}
 
           </div>
+        ) : activeTab === 'snaps' ? (
+          /* ================= TAB 5: CHAPTER-WISE QUESTION SCREENSHOT VAULT ================= */
+          (() => {
+            const subjectChapters = JEE_CHAPTERS[snapSubject] || [];
+            const subjectSnaps = chapterSnaps.filter(s => s.subject === snapSubject);
+            const chapterCountMap = {};
+            subjectSnaps.forEach(s => {
+              chapterCountMap[s.chapter] = (chapterCountMap[s.chapter] || 0) + 1;
+            });
+
+            const filteredChapters = subjectChapters.filter(ch => {
+              if (!snapChapterSearch.trim()) return true;
+              const q = snapChapterSearch.toLowerCase();
+              return ch.name.toLowerCase().includes(q) || ch.unit.toLowerCase().includes(q);
+            });
+
+            const visibleSnaps = subjectSnaps.filter(s => {
+              if (snapChapter !== 'ALL' && s.chapter !== snapChapter) return false;
+              if (snapFilterStatus === 'Revised' && !s.revised) return false;
+              if (snapFilterStatus === 'To Revise' && s.revised) return false;
+              if (['Important', 'Doubt', 'Formula', 'PYQ', 'Revision'].includes(snapFilterStatus) && s.tag !== snapFilterStatus) return false;
+              if (snapSearch.trim()) {
+                const q = snapSearch.toLowerCase();
+                if (!(s.title || '').toLowerCase().includes(q) && !(s.note || '').toLowerCase().includes(q) && !(s.chapter || '').toLowerCase().includes(q)) {
+                  return false;
+                }
+              }
+              return true;
+            });
+
+            const activeChapterDisplay = snapChapter === 'ALL' ? `All ${snapSubject} Chapters` : snapChapter;
+
+            return (
+              <div className="space-y-5">
+                {/* Header Banner */}
+                <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900/70 to-cyan-950/40 border border-emerald-500/30 rounded-2xl p-5 backdrop-blur-sm shadow-xl flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
+                      <Camera className="w-5 h-5 text-emerald-400" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-white flex items-center gap-2">
+                        Chapter-Wise Question Screenshot Vault
+                        <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-full">
+                          Ctrl + V Ready
+                        </span>
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Pick any JEE Physics, Chemistry or Maths chapter, press <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[10px] text-cyan-300 font-mono">Ctrl + V</kbd> to save screenshots directly, and flip through previews before tests.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Subject Switcher Pills */}
+                  <div className="flex items-center gap-2 bg-slate-950/70 p-1 rounded-xl border border-slate-800">
+                    {(['Physics', 'Chemistry', 'Mathematics']).map(sub => {
+                      const cnt = chapterSnaps.filter(s => s.subject === sub).length;
+                      const isSel = snapSubject === sub;
+                      const activeStyle = sub === 'Physics'
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                        : sub === 'Chemistry'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                          : 'bg-purple-500/20 text-purple-300 border-purple-500/50';
+                      return (
+                        <button
+                          key={sub}
+                          onClick={() => {
+                            setSnapSubject(sub);
+                            setSnapChapter(JEE_CHAPTERS[sub]?.[0]?.name || 'ALL');
+                            setSnapChapterSearch('');
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border cursor-pointer transition-all ${
+                            isSel ? activeStyle : 'border-transparent text-slate-400 hover:text-white hover:bg-slate-800/60'
+                          }`}
+                        >
+                          {sub === 'Physics' && <Atom className="w-3.5 h-3.5" />}
+                          {sub === 'Chemistry' && <FlaskConical className="w-3.5 h-3.5" />}
+                          {sub === 'Mathematics' && <Calculator className="w-3.5 h-3.5" />}
+                          <span>{sub}</span>
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/80 font-mono">{cnt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2-Column Chapter Sidebar + Screenshot Workspace */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+                  {/* LEFT SIDEBAR: JEE SYLLABUS CHAPTERS */}
+                  <div className="lg:col-span-4 bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4 space-y-3 lg:sticky lg:top-24">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{snapSubject} Chapters ({subjectChapters.length})</span>
+                      </h3>
+                      <span className="text-[10px] text-slate-400 font-mono">{subjectSnaps.length} saved</span>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={snapChapterSearch}
+                        onChange={(e) => setSnapChapterSearch(e.target.value)}
+                        placeholder={`Search ${snapSubject} chapter...`}
+                        className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+
+                    <div className="space-y-1 max-h-[540px] overflow-y-auto pr-1">
+                      <button
+                        onClick={() => setSnapChapter('ALL')}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer transition-all border ${
+                          snapChapter === 'ALL'
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
+                            : 'bg-slate-950/40 border-transparent text-slate-300 hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <span>All {snapSubject} Chapters</span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-900 text-[10px] font-mono text-slate-300">
+                          {subjectSnaps.length}
+                        </span>
+                      </button>
+
+                      {filteredChapters.map((ch, idx) => {
+                        const count = chapterCountMap[ch.name] || 0;
+                        const isSelected = snapChapter === ch.name;
+                        return (
+                          <button
+                            key={ch.name}
+                            onClick={() => setSnapChapter(ch.name)}
+                            className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 cursor-pointer transition-all border ${
+                              isSelected
+                                ? 'bg-cyan-500/15 border-cyan-500/50 text-white font-semibold shadow-sm shadow-cyan-500/10'
+                                : 'bg-slate-950/30 border-slate-800/40 text-slate-300 hover:bg-slate-800/60 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate">{idx + 1}. {ch.name}</div>
+                              <div className="text-[10px] text-slate-500 truncate">{ch.unit}</div>
+                            </div>
+                            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono shrink-0 ${
+                              count > 0
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold'
+                                : 'bg-slate-900 text-slate-500'
+                            }`}>
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* RIGHT WORKSPACE: CTRL+V PASTE DROPZONE + REVISION GALLERY */}
+                  <div className="lg:col-span-8 space-y-4">
+
+                    {/* Paste & Upload Dropzone */}
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingSnap(true);
+                      }}
+                      onDragLeave={() => setIsDraggingSnap(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingSnap(false);
+                        const files = Array.from(e.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
+                        files.forEach(f => handleUploadChapterSnap(f));
+                      }}
+                      className={`rounded-2xl border-2 border-dashed p-5 transition-all ${
+                        isDraggingSnap
+                          ? 'border-emerald-400 bg-emerald-950/30 scale-[1.01]'
+                          : 'border-slate-700/80 bg-slate-900/50 hover:border-emerald-500/50'
+                      }`}
+                    >
+                      <input
+                        type="file"
+                        ref={snapFileInputRef}
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files || []);
+                          files.forEach(f => handleUploadChapterSnap(f));
+                          e.target.value = '';
+                        }}
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                        <div>
+                          <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-400 block">
+                            Active Chapter Folder
+                          </span>
+                          <h3 className="text-sm font-bold text-white">
+                            {snapSubject} → <span className="text-cyan-300">{snapChapter === 'ALL' ? (JEE_CHAPTERS[snapSubject]?.[0]?.name || 'General') : snapChapter}</span>
+                          </h3>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => snapFileInputRef.current?.click()}
+                          disabled={isUploadingSnap}
+                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-black flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/20 disabled:opacity-60"
+                        >
+                          {isUploadingSnap ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                          <span>{isUploadingSnap ? 'Uploading...' : 'Select Image(s)'}</span>
+                        </button>
+                      </div>
+
+                      {/* Optional Quick Title, Note & Tag before pasting */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 mb-3">
+                        <input
+                          type="text"
+                          value={snapDraftTitle}
+                          onChange={(e) => setSnapDraftTitle(e.target.value)}
+                          placeholder="Optional Q title (e.g. Irodov Q42 / JEE Adv PYQ)"
+                          className="sm:col-span-5 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3 py-1.5 text-xs text-white outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={snapDraftNote}
+                          onChange={(e) => setSnapDraftNote(e.target.value)}
+                          placeholder="Optional trick / mistake hint..."
+                          className="sm:col-span-4 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3 py-1.5 text-xs text-white outline-none"
+                        />
+                        <select
+                          value={snapDraftTag}
+                          onChange={(e) => setSnapDraftTag(e.target.value)}
+                          className="sm:col-span-3 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                        >
+                          <option value="Revision">📌 Revision</option>
+                          <option value="Important">⭐ Important</option>
+                          <option value="Doubt">❓ Doubt</option>
+                          <option value="PYQ">🎯 PYQ</option>
+                          <option value="Formula">📐 Formula</option>
+                        </select>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80 text-xs text-slate-300">
+                        <div className="flex items-center gap-2">
+                          <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>
+                            Take a screenshot (<code className="text-cyan-300 font-mono">Win+Shift+S</code>) and just press{' '}
+                            <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[11px] font-mono text-emerald-300">Ctrl + V</kbd> anywhere here!
+                          </span>
+                        </div>
+                        {snapPasteToast && (
+                          <span className="text-[11px] text-emerald-300 font-semibold flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> {snapPasteToast}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Gallery Filters */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/50 border border-slate-800/80 rounded-2xl p-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {['All', 'To Revise', 'Revised', 'Important', 'Doubt', 'PYQ', 'Formula'].map(f => (
+                          <button
+                            key={f}
+                            onClick={() => setSnapFilterStatus(f)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-all ${
+                              snapFilterStatus === f
+                                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                : 'text-slate-400 hover:text-white bg-slate-950/60 border border-slate-800'
+                            }`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="relative min-w-[180px] flex-1 sm:flex-initial">
+                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={snapSearch}
+                          onChange={(e) => setSnapSearch(e.target.value)}
+                          placeholder="Search notes..."
+                          className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg pl-8 pr-3 py-1 text-xs text-white outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Screenshots Preview Grid */}
+                    {visibleSnaps.length === 0 ? (
+                      <div className="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-10 text-center space-y-2">
+                        <ImageIcon className="w-10 h-10 text-slate-600 mx-auto" />
+                        <h4 className="text-sm font-bold text-slate-200">
+                          No screenshots in {activeChapterDisplay} yet
+                        </h4>
+                        <p className="text-xs text-slate-400 max-w-md mx-auto">
+                          Press <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-[11px] font-mono text-emerald-300">Ctrl + V</kbd> to paste your first question screenshot, or drag & drop images above!
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {visibleSnaps.map((snap, idx) => (
+                          <div
+                            key={snap.id}
+                            className={`group bg-slate-900/70 border rounded-2xl overflow-hidden shadow-lg transition-all flex flex-col ${
+                              snap.revised
+                                ? 'border-emerald-500/30'
+                                : 'border-slate-800 hover:border-cyan-500/50'
+                            }`}
+                          >
+                            {/* Clickable Image Preview */}
+                            <div
+                              onClick={() => openSnapPreview(snap)}
+                              className="relative bg-slate-950 h-56 flex items-center justify-center overflow-hidden cursor-zoom-in border-b border-slate-800/80"
+                            >
+                              <img
+                                src={snap.image_url}
+                                alt={snap.title || snap.chapter}
+                                className="w-full h-full object-contain p-1.5 group-hover:scale-[1.02] transition-transform duration-200"
+                              />
+                              <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-black/75 text-cyan-300 border border-cyan-500/30">
+                                  #{idx + 1}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black/75 text-amber-300 border border-amber-500/30">
+                                  {snap.tag || 'Revision'}
+                                </span>
+                              </div>
+                              <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                <span className="px-2 py-1 rounded-lg bg-black/80 text-white text-[10px] flex items-center gap-1 border border-slate-700">
+                                  <Maximize2 className="w-3 h-3 text-cyan-400" /> Preview
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Card Footer Info & Quick Revision Controls */}
+                            <div className="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                              <div>
+                                <div className="flex items-start justify-between gap-2">
+                                  <h4
+                                    onClick={() => openSnapPreview(snap)}
+                                    className="text-xs font-bold text-white line-clamp-1 cursor-pointer hover:text-cyan-300"
+                                  >
+                                    {snap.title || `${snap.chapter} Question`}
+                                  </h4>
+                                  <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                                    {snap.created_at ? new Date(snap.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : ''}
+                                  </span>
+                                </div>
+                                {snapChapter === 'ALL' && (
+                                  <span className="text-[10px] text-emerald-400 font-medium block mt-0.5 truncate">
+                                    {snap.chapter}
+                                  </span>
+                                )}
+                                {snap.note && (
+                                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{snap.note}</p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between pt-2 border-t border-slate-800/70 gap-2">
+                                <button
+                                  onClick={() => handleUpdateChapterSnap(snap.id, { revised: snap.revised ? 0 : 1 })}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
+                                    snap.revised
+                                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{snap.revised ? 'Revised' : 'Mark Revised'}</span>
+                                </button>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => openSnapPreview(snap)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>View</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleDeleteChapterSnap(snap.id)}
+                                    className="p-1.5 rounded-lg bg-slate-950 hover:bg-rose-950/50 text-slate-500 hover:text-rose-400 border border-slate-800 cursor-pointer"
+                                    title="Delete screenshot"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()
         ) : activeTab === 'admin' && currentStudentId === 'CON668' ? (
           /* ================= TAB 5: RAJAN ADMIN VAULT (ONLY CON668) ================= */
           <div className="space-y-6">
@@ -4850,6 +5422,171 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* MODAL 6: FULL-SCREEN QUESTION SCREENSHOT REVISION PREVIEW */}
+      {previewSnap && (() => {
+        const navSnaps = chapterSnaps.filter(s => {
+          if (s.subject !== snapSubject) return false;
+          if (snapChapter !== 'ALL' && s.chapter !== snapChapter) return false;
+          if (snapFilterStatus === 'Revised' && !s.revised) return false;
+          if (snapFilterStatus === 'To Revise' && s.revised) return false;
+          if (['Important', 'Doubt', 'Formula', 'PYQ', 'Revision'].includes(snapFilterStatus) && s.tag !== snapFilterStatus) return false;
+          return true;
+        });
+        const curIdx = navSnaps.findIndex(x => x.id === previewSnap.id);
+        const hasMultiple = navSnaps.length > 1;
+        return (
+          <div
+            onClick={() => setPreviewSnap(null)}
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-[#090e1a] border border-slate-700/80 rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col lg:flex-row overflow-hidden shadow-2xl"
+            >
+              {/* Left: Full Resolution Question Screenshot */}
+              <div className="flex-1 bg-slate-950 relative flex items-center justify-center p-4 min-h-[45vh] lg:min-h-[75vh] overflow-auto">
+                <img
+                  src={previewSnap.image_url}
+                  alt={previewSnap.title || previewSnap.chapter}
+                  className="max-w-full max-h-[78vh] object-contain rounded-lg"
+                />
+
+                {hasMultiple && curIdx >= 0 && (
+                  <>
+                    <button
+                      onClick={() => openSnapPreview(navSnaps[(curIdx - 1 + navSnaps.length) % navSnaps.length])}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/75 hover:bg-slate-800 text-white border border-slate-700 cursor-pointer shadow-lg"
+                      title="Previous Question (Left Arrow)"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      onClick={() => openSnapPreview(navSnaps[(curIdx + 1) % navSnaps.length])}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/75 hover:bg-slate-800 text-white border border-slate-700 cursor-pointer shadow-lg"
+                      title="Next Question (Right Arrow)"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/80 border border-slate-700 text-xs font-mono text-slate-200">
+                      {curIdx + 1} / {navSnaps.length} (← / → keys)
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Right: Revision Notes, Tag, Status Controls */}
+              <div className="w-full lg:w-88 border-t lg:border-t-0 lg:border-l border-slate-800 p-5 flex flex-col justify-between gap-4 bg-[#0b1220]">
+                <div className="space-y-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                        {previewSnap.subject} • {previewSnap.chapter}
+                      </span>
+                      <h3 className="text-sm font-bold text-white mt-0.5">
+                        Revision Details
+                      </h3>
+                    </div>
+                    <button
+                      onClick={() => setPreviewSnap(null)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-300 block mb-1">Question Title:</label>
+                    <input
+                      type="text"
+                      value={previewEditTitle}
+                      onChange={(e) => setPreviewEditTitle(e.target.value)}
+                      placeholder="e.g. JEE Main 2024 Shift 2"
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-300 block mb-1">Tag:</label>
+                    <select
+                      value={previewEditTag}
+                      onChange={(e) => setPreviewEditTag(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="Revision">📌 Revision</option>
+                      <option value="Important">⭐ Important</option>
+                      <option value="Doubt">❓ Doubt</option>
+                      <option value="PYQ">🎯 PYQ</option>
+                      <option value="Formula">📐 Formula</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-300 block mb-1">Solution Hint / Key Concept:</label>
+                    <textarea
+                      rows={4}
+                      value={previewEditNote}
+                      onChange={(e) => setPreviewEditNote(e.target.value)}
+                      placeholder="Write quick formula or trick to remember before test..."
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none resize-none"
+                    />
+                  </div>
+
+                  <button
+                    disabled={isSavingPreview}
+                    onClick={async () => {
+                      setIsSavingPreview(true);
+                      await handleUpdateChapterSnap(previewSnap.id, {
+                        title: previewEditTitle,
+                        note: previewEditNote,
+                        tag: previewEditTag
+                      });
+                      setIsSavingPreview(false);
+                    }}
+                    className="w-full py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSavingPreview ? 'Saving...' : 'Save Notes & Tag'}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 pt-3 border-t border-slate-800">
+                  <button
+                    onClick={() => handleUpdateChapterSnap(previewSnap.id, { revised: previewSnap.revised ? 0 : 1 })}
+                    className={`w-full py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                      previewSnap.revised
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{previewSnap.revised ? 'Marked as Revised ✓' : 'Mark as Revised'}</span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={previewSnap.image_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Full Tab</span>
+                    </a>
+                    <button
+                      onClick={() => handleDeleteChapterSnap(previewSnap.id)}
+                      className="px-3 py-2 rounded-xl bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* FOOTER */}
       <footer className="border-t border-slate-800/80 py-4 px-6 text-center text-xs text-slate-500">
